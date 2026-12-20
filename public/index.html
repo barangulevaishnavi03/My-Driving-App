@@ -92,7 +92,20 @@
            placeholder="Enter origin name"
            hidden>
 </label>
-      <label>Destination *<input name="destination" required maxlength="120" placeholder="e.g. Mumbai"></label>
+      <label>
+        <div class="full">
+    <strong>Destination *</strong>
+
+    <div id="destination-options"></div>
+
+    <input type="text"
+           name="destination"
+           id="custom-destination"
+           placeholder="Enter destination name"
+           maxlength="120"
+           hidden>
+</div>
+      </label>
       <label>Vehicle *<input name="vehicle" required maxlength="100" placeholder="e.g. My car" list="vehicle-options"><datalist id="vehicle-options"></datalist></label>
       <label>Road type *<select name="roadType" required><option>City</option><option>Highway</option><option>Mixed</option></select></label>
     </div></fieldset>

@@ -78,10 +78,7 @@ def write_local(revision,trips):
     return {"revision":revision+1}
 
 def databricks_table():
-    parts=os.environ.get("DATABRICKS_BACKUP_TABLE","").split(".")
-    if len(parts)!=3 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",p) for p in parts):
-        raise Invalid("Configure DATABRICKS_BACKUP_TABLE as catalog.schema.table.")
-    return ".".join("`"+p+"`" for p in parts)
+    return "`main`.`my_driving`.`trip_backups`"
 
 def connect_databricks():
     try:

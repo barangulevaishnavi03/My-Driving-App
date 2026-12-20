@@ -1,0 +1,85 @@
+/* Pure data model and calculations. Shared with Node tests. */
+(function (root) {
+  "use strict";
+  const optionalNumber = (x) => x === "" || x === undefined || x === null ? null : Number(x);
+  const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+  function validDate(x) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(x)) return false;
+    const d = new Date(x+"T12:00:00");
+    return !Number.isNaN(+d) && localDate(d) === x;
+  }
+  function normalize(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid trip record.");
+    const t = {};
+    for (const [k,max] of Object.entries({id:100,date:10,time:5,origin:120,destination:120,vehicle:100,roadType:10,traffic:10,fatigue:10,notes:1000})) {
+      t[k] = String(raw[k] ?? "").trim();
+      if (t[k].length>max) throw Error(k+" is too long.");
+    }
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(t.id)) throw Error("Invalid trip ID.");
+    if (!validDate(t.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.time)) throw Error("Enter a valid date and departure time.");
+    if (!t.origin || !t.destination || !t.vehicle) throw Error("Origin, destination and vehicle are required.");
+    if (!["City","Highway","Mixed"].includes(t.roadType)) throw Error("Select a road type.");
+    if (!["","Light","Moderate","Heavy"].includes(t.traffic) || !["","Low","Moderate","High"].includes(t.fatigue)) throw Error("Invalid traffic or fatigue value.");
+    const specs = {odometerStart:[0,10000000],odometerEnd:[0,10000000],distance:[.1,100000],duration:[1,10080,true],breakMinutes:[0,10080,true],continuousMinutes:[1,10080,true],maxSpeed:[0,400],fuel:[.01,10000],fuelCost:[0,10000000],otherCost:[0,10000000]};
+    for (const [k,[min,max,integer]] of Object.entries(specs)) {
+      const value = optionalNumber(raw[k]);
+      if (value !== null && (!Number.isFinite(value)||value<min||value>max||(integer&&!Number.isInteger(value)))) throw Error("Invalid "+k+" value.");
+      t[k] = value;
+    }
+    if (t.distance === null || t.duration === null) throw Error("Distance and driving duration are required.");
+    t.breakMinutes ??= 0;
+    if ((t.odometerStart===null)!==(t.odometerEnd===null)) throw Error("Enter both odometer readings or leave both blank.");
+    if (t.odometerStart!==null && (t.odometerEnd<=t.odometerStart || Math.abs(t.distance-(t.odometerEnd-t.odometerStart))>.11)) throw Error("Distance must match the increasing odometer readings.");
+    if (t.continuousMinutes!==null && t.continuousMinutes>t.duration) throw Error("Longest continuous drive cannot exceed total driving time.");
+    if (t.breakMinutes===0 && t.continuousMinutes!==null && t.continuousMinutes!==t.duration) throw Error("With no recorded breaks, continuous and total driving time must match.");
+    if (t.maxSpeed!==null && t.maxSpeed+0.1<t.distance/(t.duration/60)) throw Error("Maximum speed cannot be below calculated average speed.");
+    t.sample=raw.sample===true;
+    return t;
+  }
+  function filterPeriod(trips,period,now=new Date()) {
+    if(period==="all")return trips;
+    let start=new Date(now);start.setHours(0,0,0,0);
+    if(period==="month")start.setDate(1);else start.setDate(start.getDate()-Number(period)+1);
+    return trips.filter(t=>t.date>=localDate(start)&&t.date<=localDate(now));
+  }
+  const sum=(a,f)=>a.reduce((v,t)=>v+f(t),0);
+  function summarize(trips){
+    const distance=sum(trips,t=>t.distance), duration=sum(trips,t=>t.duration), fuelTrips=trips.filter(t=>t.fuel!==null), fuel=sum(fuelTrips,t=>t.fuel);
+    const fuelCost=sum(trips,t=>t.fuelCost??0), otherCost=sum(trips,t=>t.otherCost??0);
+    const costs=trips.filter(t=>t.fuelCost!==null||t.otherCost!==null);
+    return {count:trips.length,distance,duration,breakMinutes:sum(trips,t=>t.breakMinutes),fuelEfficiency:fuel>0?sum(fuelTrips,t=>t.distance)/fuel:null,fuelCount:fuelTrips.length,averageSpeed:duration?distance/(duration/60):null,cost:fuelCost+otherCost,costCount:costs.length,fuelCost,otherCost,sampleCount:trips.filter(t=>t.sample).length};
+  }
+  function group(trips,key){
+    const out=new Map();
+    trips.forEach(t=>{const k=key(t);const row=out.get(k)||{name:k,count:0,distance:0,duration:0};row.count++;row.distance+=t.distance;row.duration+=t.duration;out.set(k,row)});
+    return [...out.values()].sort((a,b)=>b.distance-a.distance);
+  }
+  function routeGroups(trips){
+    const map=new Map();
+    trips.forEach(t=>{const key=JSON.stringify([t.origin.toLocaleLowerCase(),t.destination.toLocaleLowerCase()]);const row=map.get(key)||{name:t.origin+" → "+t.destination,count:0,distance:0};row.count++;row.distance+=t.distance;map.set(key,row)});
+    return [...map.values()].sort((a,b)=>b.count-a.count||b.distance-a.distance);
+  }
+  function daily(trips,max=10){return group(trips,t=>t.date).sort((a,b)=>a.name.localeCompare(b.name)).slice(-max);}
+  function timeOfDay(t){const h=Number(t.time.slice(0,2));return h>=6&&h<12?"Morning (06–12)":h>=12&&h<18?"Afternoon (12–18)":h>=18&&h<22?"Evening (18–22)":"Night (22–06)";}
+  function insights(trips){
+    if(!trips.length)return [];
+    const m=summarize(trips), routes=routeGroups(trips), road=group(trips,t=>t.roadType), times=group(trips,timeOfDay).sort((a,b)=>b.count-a.count);
+    const fatigued=trips.filter(t=>t.fatigue==="High").length, fatigueCount=trips.filter(t=>t.fatigue).length;
+    const known=trips.filter(t=>t.continuousMinutes!==null||t.breakMinutes===0);
+    const maxDrive=known.length?Math.max(...known.map(t=>t.continuousMinutes??t.duration)):null;
+    const facts=[
+      {title:"Most frequent route",detail:routes[0].name+" · "+routes[0].count+" recorded trip(s)."},
+      {title:"Main road type",detail:road[0].name+" accounts for "+Math.round(road[0].distance/m.distance*100)+"% of recorded distance."},
+      {title:"Departure pattern",detail:times[0].name+" is the most frequent departure period ("+times[0].count+" trip(s))."},
+      {title:"Average driving speed",detail:m.averageSpeed.toFixed(1)+" km/h, calculated from total distance and actual driving time. Not a speeding or safety assessment."},
+      {title:"Continuous driving",detail:maxDrive===null?"No longest continuous driving duration entered.": "Longest recorded continuous drive: "+maxDrive+" min (based on "+known.length+" of "+trips.length+" trips)."},
+      {title:"Reported fatigue",detail:fatigueCount?fatigued+" of "+fatigueCount+" trips with fatigue entries were marked high.":"No fatigue ratings recorded."},
+      {title:"Fuel economy",detail:m.fuelEfficiency===null?"Add fuel consumed in litres to estimate fuel economy.":m.fuelEfficiency.toFixed(1)+" km/l across "+m.fuelCount+" trip(s) with reported fuel consumption."},
+      {title:"Travel spending",detail:m.costCount?"₹"+m.cost.toLocaleString("en-IN",{maximumFractionDigits:2})+" in reported fuel and other trip costs across "+m.costCount+" trip(s).":"No expenses entered yet."}
+    ];
+    if(m.sampleCount)facts.unshift({title:"Sample data included",detail:m.sampleCount+" sample trip(s) are included in these calculations."});
+    return facts;
+  }
+  const api={normalize,localDate,filterPeriod,summarize,group,routeGroups,daily,timeOfDay,insights};
+  if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveAnalytics=api;
+})(typeof window!=="undefined"?window:globalThis);

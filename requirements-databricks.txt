@@ -1,0 +1,2 @@
+databricks-sql-connector>=4,<5
+databricks-sdk>=0.38,<1

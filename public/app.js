@@ -27,6 +27,7 @@ const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURN
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
 function openTrip(trip){editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";$("vehicle-options").innerHTML=[...new Set(trips.map(t=>t.vehicle))].map(v=>'<option value="'+esc(v)+'"></option>').join("");if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
+syncDestinationChoice();
 dialog.showModal();}
 function closeTrip(){if(!busy)dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
@@ -78,3 +79,79 @@ function syncOriginChoice() {
     customOrigin.hidden = predefined;
     customOrigin.required = !predefined;
 }
+const destinationBox = document.getElementById("destination-options");
+const destinationInput = document.getElementById("custom-destination");
+
+const destinationLocations = [
+    "Pune",
+    "Dharmabad",
+    "Nanded",
+    "Hyderabad",
+    "Other"
+];
+
+destinationLocations.forEach(location => {
+
+    const label = document.createElement("label");
+    label.style.cssText = "display:flex;flex-direction:row;align-items:center;gap:10px;padding:6px;";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = location;
+    checkbox.style.width = "18px";
+
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode(location));
+    destinationBox.appendChild(label);
+
+    checkbox.addEventListener("change", function () {
+
+        destinationBox.querySelectorAll("input").forEach(box => {
+            if (box !== checkbox) box.checked = false;
+        });
+
+        const isOther = this.checked && location === "Other";
+
+        destinationInput.hidden = !isOther;
+        destinationInput.required = isOther;
+
+        destinationInput.value = this.checked && !isOther
+            ? location
+            : "";
+
+        validateDestination();
+
+        if (isOther) destinationInput.focus();
+    });
+});
+
+function validateDestination() {
+    const boxes = destinationBox.querySelectorAll("input");
+    const selected = [...boxes].some(box => box.checked);
+
+    boxes[0].setCustomValidity(
+        selected ? "" : "Please select a destination"
+    );
+}
+
+function syncDestinationChoice() {
+    const saved = destinationInput.value;
+    const boxes = destinationBox.querySelectorAll("input");
+
+    const isPredefined = destinationLocations
+        .filter(location => location !== "Other")
+        .includes(saved);
+
+    boxes.forEach(box => {
+        box.checked = isPredefined
+            ? box.value === saved
+            : saved !== "" && box.value === "Other";
+    });
+
+    destinationInput.hidden = !saved || isPredefined;
+    destinationInput.required = !!saved && !isPredefined;
+
+    validateDestination();
+}
+
+validateDestination();

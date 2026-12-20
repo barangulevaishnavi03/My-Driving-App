@@ -97,9 +97,11 @@ def connect_databricks():
             cfg=Config(host="https://"+host,client_id=os.environ["DATABRICKS_CLIENT_ID"],client_secret=os.environ["DATABRICKS_CLIENT_SECRET"])
             return oauth_service_principal(cfg)
         return sql.connect(server_hostname=host,http_path=path,credentials_provider=provider)
-    token=os.environ.get("DATABRICKS_TOKEN")
-    if not token: raise Invalid("Configure Databricks OAuth credentials or an approved access token on the server.")
-    return sql.connect(server_hostname=host,http_path=path,access_token=token)
+    return sql.connect(
+    server_hostname=host,
+    http_path=path,
+    auth_type="databricks-oauth"
+)
 
 def backup_databricks(trips):
     payload=json.dumps({"version":1,"trips":trips},ensure_ascii=False,separators=(",",":"))

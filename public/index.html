@@ -76,18 +76,21 @@
       <label>Date *<input name="date" type="date" required></label>
       <label>Departure time *<input name="time" type="time" required></label>
       <label>Origin *
-    <input name="origin" 
-           list="origin-options" 
-           required 
-           maxlength="120"
-           placeholder="Select or enter origin">
+    <select id="origin-choice" required>
+        <option value="">Select origin</option>
+        <option value="Pune">Pune</option>
+        <option value="Dharmabad">Dharmabad</option>
+        <option value="Nanded">Nanded</option>
+        <option value="Hyderabad">Hyderabad</option>
+        <option value="__other__">Other</option>
+    </select>
 
-    <datalist id="origin-options">
-        <option value="Pune">
-        <option value="Dharmabad">
-        <option value="Nanded">
-        <option value="Hyderabad">
-    </datalist>
+    <input type="text"
+           name="origin"
+           id="custom-origin"
+           maxlength="120"
+           placeholder="Enter origin name"
+           hidden>
 </label>
       <label>Destination *<input name="destination" required maxlength="120" placeholder="e.g. Mumbai"></label>
       <label>Vehicle *<input name="vehicle" required maxlength="100" placeholder="e.g. My car" list="vehicle-options"><datalist id="vehicle-options"></datalist></label>

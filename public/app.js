@@ -26,7 +26,8 @@ function render(){ $("storage-label").textContent=mode==="server"?"Server databa
 const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURNEYS","Trip history"],insights:["YOUR DRIVING PATTERNS","Pattern analysis"],settings:["YOUR DATA","Settings & backup"]};
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
-function openTrip(trip){editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";$("vehicle-options").innerHTML=[...new Set(trips.map(t=>t.vehicle))].map(v=>'<option value="'+esc(v)+'"></option>').join("");if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}dialog.showModal();}
+function openTrip(trip){editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";$("vehicle-options").innerHTML=[...new Set(trips.map(t=>t.vehicle))].map(v=>'<option value="'+esc(v)+'"></option>').join("");if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
+dialog.showModal();}
 function closeTrip(){if(!busy)dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
 form.elements.odometerStart.addEventListener("input",calcDistance);form.elements.odometerEnd.addEventListener("input",calcDistance);
@@ -46,3 +47,34 @@ function checkRemote(){if(!["http:","https:"].includes(location.protocol))throw 
 $("databricks-backup").onclick=async()=>{if(busy)return;if(!trips.length){notice("Record at least one trip before backing up.",true);return;}if(!confirm("Send "+trips.length+" trip(s), including route and notes, to your configured Databricks workspace?"))return;const button=$("databricks-backup");button.disabled=true;busy=true;try{checkRemote();const result=await request("databricks/backup","POST",{trips},$("backup-token").value.trim()||token);notice("Databricks backup saved: "+result.count+" trip(s).");}catch(error){notice(error.message,true);}finally{button.disabled=false;busy=false;$("backup-token").value="";}};
 $("databricks-restore").onclick=async()=>{if(busy)return;const button=$("databricks-restore");button.disabled=true;try{checkRemote();const result=await request("databricks/latest","GET",undefined,$("backup-token").value.trim()||token);const data=parseRecords(result.trips);if(!confirm("Merge "+data.length+" trip(s) from the latest Databricks backup into "+mode+" storage? Matching IDs will be updated."))return;const map=new Map(trips.map(t=>[t.id,t]));data.forEach(t=>map.set(t.id,t));await persist([...map.values()]);notice("Databricks backup restored.");}catch(error){notice(error.message,true);}finally{button.disabled=false;$("backup-token").value="";}};
 try{trips=loadLocal();render();}catch(error){render();notice("Could not read saved records: "+error.message+". Restore a valid backup before saving new trips.",true);}
+const originChoice = document.getElementById("origin-choice");
+const customOrigin = document.getElementById("custom-origin");
+
+originChoice.addEventListener("change", function () {
+    const isOther = this.value === "__other__";
+
+    customOrigin.hidden = !isOther;
+    customOrigin.required = isOther;
+    customOrigin.value = isOther ? "" : this.value;
+
+    if (isOther) {
+        customOrigin.focus();
+    }
+});
+
+function syncOriginChoice() {
+    const value = customOrigin.value;
+
+    const predefined = [...originChoice.options]
+        .some(option =>
+            option.value === value &&
+            value !== "__other__"
+        );
+
+    originChoice.value = predefined
+        ? value
+        : "__other__";
+
+    customOrigin.hidden = predefined;
+    customOrigin.required = !predefined;
+}

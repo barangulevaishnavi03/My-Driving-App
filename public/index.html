@@ -75,7 +75,20 @@
     <fieldset><legend>Journey</legend><div class="form-grid">
       <label>Date *<input name="date" type="date" required></label>
       <label>Departure time *<input name="time" type="time" required></label>
-      <label>Origin *<input name="origin" required maxlength="120" placeholder="e.g. Pune"></label>
+      <label>Origin *
+    <input name="origin" 
+           list="origin-options" 
+           required 
+           maxlength="120"
+           placeholder="Select or enter origin">
+
+    <datalist id="origin-options">
+        <option value="Pune">
+        <option value="Dharmabad">
+        <option value="Nanded">
+        <option value="Hyderabad">
+    </datalist>
+</label>
       <label>Destination *<input name="destination" required maxlength="120" placeholder="e.g. Mumbai"></label>
       <label>Vehicle *<input name="vehicle" required maxlength="100" placeholder="e.g. My car" list="vehicle-options"><datalist id="vehicle-options"></datalist></label>
       <label>Road type *<select name="roadType" required><option>City</option><option>Highway</option><option>Mixed</option></select></label>

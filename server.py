@@ -156,36 +156,41 @@ def restore_databricks():
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(PUBLIC),**kw)
     def end_headers(self):
-    self.send_header("X-Content-Type-Options", "nosniff")
-    self.send_header("Referrer-Policy", "no-referrer")
-    self.send_header(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://my-driving-app.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-    )
-    self.send_header("Cache-Control", "no-store")
-
-    origin = self.headers.get("Origin")
-    expected = os.environ.get(
-        "DRIVING_ORIGIN",
-        "http://" + self.headers.get("Host", "")
-    )
-
-    if origin in {expected, "https://localhost"}:
-        self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Vary", "Origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
-            "Access-Control-Allow-Headers",
-            "Authorization, Content-Type, Accept"
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://my-driving-app.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         )
-        self.send_header(
-            "Access-Control-Allow-Methods",
-            "GET, POST, PUT, DELETE, OPTIONS"
+        self.send_header("Cache-Control", "no-store")
+
+        origin = self.headers.get("Origin")
+        expected = os.environ.get(
+            "DRIVING_ORIGIN",
+            "http://" + self.headers.get("Host", "")
         )
 
-    super().end_headers()
-    def json_response(self,status,data):
-        body=json.dumps(data,ensure_ascii=False).encode()
-        self.send_response(status);self.send_header("Content-Type","application/json; charset=utf-8");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        if origin in {expected, "https://localhost"}:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, Accept"
+            )
+            self.send_header(
+                "Access-Control-Allow-Methods",
+                "GET, POST, PUT, DELETE, OPTIONS"
+            )
+
+        super().end_headers()
+
+    def json_response(self, status, data):
+        body = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     def authorize(self):
     origin = self.headers.get("Origin")
     expected = os.environ.get("DRIVING_ORIGIN", "http://" + self.headers.get("Host", ""))

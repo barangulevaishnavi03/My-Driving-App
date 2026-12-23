@@ -165,15 +165,28 @@ class Handler(SimpleHTTPRequestHandler):
         body=json.dumps(data,ensure_ascii=False).encode()
         self.send_response(status);self.send_header("Content-Type","application/json; charset=utf-8");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def authorize(self):
-        # Same-origin browser requests only. For an HTTPS reverse proxy set DRIVING_ORIGIN explicitly.
-        origin=self.headers.get("Origin")
-        expected=os.environ.get("DRIVING_ORIGIN","http://"+self.headers.get("Host",""))
-        if origin and origin!=expected:
-            self.json_response(403,{"error":"Cross-origin request denied."});return False
-        token=os.environ.get("DRIVING_API_TOKEN","")
-        if token and not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+token):
-            self.json_response(401,{"error":"Invalid or missing application server token."});return False
-        return True
+    origin = self.headers.get("Origin")
+    expected = os.environ.get("DRIVING_ORIGIN", "http://" + self.headers.get("Host", ""))
+    allowed_origins = {expected, "https://localhost"}
+
+    if origin and origin not in allowed_origins:
+        self.json_response(403, {"error": "Cross-origin request denied."})
+        return False
+
+    if origin:
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+
+    token = os.environ.get("DRIVING_API_TOKEN", "")
+    if token and not hmac.compare_digest(
+        self.headers.get("Authorization", ""), "Bearer " + token
+    ):
+        self.json_response(401, {"error": "Invalid or missing application server token."})
+        return False
+
+    return True
     def read_body(self):
         if self.headers.get_content_type()!="application/json": raise Invalid("JSON body required.")
         size=int(self.headers.get("Content-Length","0"))
@@ -204,6 +217,23 @@ class Handler(SimpleHTTPRequestHandler):
             # Never return vendor error strings because they may include credentials.
             print("API operation failed:",type(exc).__name__,flush=True)
             self.json_response(502,{"error":"Database operation failed. Check server configuration, warehouse access and permissions."})
+    def do_OPTIONS(self):
+    origin = self.headers.get("Origin")
+    expected = os.environ.get("DRIVING_ORIGIN", "http://" + self.headers.get("Host", ""))
+    allowed_origins = {expected, "https://localhost"}
+
+    if origin not in allowed_origins:
+        self.send_response(403)
+        self.end_headers()
+        return
+
+    self.send_response(204)
+    self.send_header("Access-Control-Allow-Origin", origin)
+    self.send_header("Vary", "Origin")
+    self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+    self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+    self.send_header("Access-Control-Max-Age", "600")
+    self.end_headers()
     def do_GET(self):
         if self.path.startswith("/api/"):self.api("GET")
         else:super().do_GET()

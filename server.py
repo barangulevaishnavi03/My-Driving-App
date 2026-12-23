@@ -192,28 +192,28 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def authorize(self):
-    origin = self.headers.get("Origin")
-    expected = os.environ.get("DRIVING_ORIGIN", "http://" + self.headers.get("Host", ""))
-    allowed_origins = {expected, "https://localhost"}
+        origin = self.headers.get("Origin")
+        expected = os.environ.get(
+            "DRIVING_ORIGIN",
+            "http://" + self.headers.get("Host", "")
+        )
+        allowed_origins = {expected, "https://localhost"}
 
-    if origin and origin not in allowed_origins:
-        self.json_response(403, {"error": "Cross-origin request denied."})
-        return False
+        if origin and origin not in allowed_origins:
+            self.json_response(403, {"error": "Cross-origin request denied."})
+            return False
 
-    if origin:
-        self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        token = os.environ.get("DRIVING_API_TOKEN", "")
+        if token and not hmac.compare_digest(
+            self.headers.get("Authorization", ""), "Bearer " + token
+        ):
+            self.json_response(
+                401,
+                {"error": "Invalid or missing application server token."}
+            )
+            return False
 
-    token = os.environ.get("DRIVING_API_TOKEN", "")
-    if token and not hmac.compare_digest(
-        self.headers.get("Authorization", ""), "Bearer " + token
-    ):
-        self.json_response(401, {"error": "Invalid or missing application server token."})
-        return False
-
-    return True
+        return True
     def read_body(self):
         if self.headers.get_content_type()!="application/json": raise Invalid("JSON body required.")
         size=int(self.headers.get("Content-Length","0"))

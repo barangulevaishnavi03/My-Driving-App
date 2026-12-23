@@ -245,22 +245,21 @@ class Handler(SimpleHTTPRequestHandler):
             print("API operation failed:",type(exc).__name__,flush=True)
             self.json_response(502,{"error":"Database operation failed. Check server configuration, warehouse access and permissions."})
     def do_OPTIONS(self):
-    origin = self.headers.get("Origin")
-    expected = os.environ.get("DRIVING_ORIGIN", "http://" + self.headers.get("Host", ""))
-    allowed_origins = {expected, "https://localhost"}
+        origin = self.headers.get("Origin")
+        expected = os.environ.get(
+            "DRIVING_ORIGIN",
+            "http://" + self.headers.get("Host", "")
+        )
+        allowed_origins = {expected, "https://localhost"}
 
-    if origin not in allowed_origins:
-        self.send_response(403)
+        if origin not in allowed_origins:
+            self.send_response(403)
+            self.end_headers()
+            return
+
+        self.send_response(204)
+        self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
-        return
-
-    self.send_response(204)
-    self.send_header("Access-Control-Allow-Origin", origin)
-    self.send_header("Vary", "Origin")
-    self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
-    self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-    self.send_header("Access-Control-Max-Age", "600")
-    self.end_headers()
     def do_GET(self):
         if self.path.startswith("/api/"):self.api("GET")
         else:super().do_GET()

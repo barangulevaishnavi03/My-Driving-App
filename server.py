@@ -182,8 +182,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--port",type=int,default=int(os.environ.get("PORT","8000")))
     args=p.parse_args()
-    server=ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
-    print(f"My Driving App: http://127.0.0.1:{args.port}",flush=True)
+    server=ThreadingHTTPServer(("0.0.0.0",args.port),Handler)
+    print(f"My Driving App running on port {args.port}",flush=True)
     print("Local development server; do not expose directly to the public internet.",flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass

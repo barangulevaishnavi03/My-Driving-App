@@ -8,7 +8,8 @@ import json
 import math
 import os
 import re
-import sqlite3
+import psycopg
+from psycopg.types.json import Jsonb
 import uuid
 
 ROOT = Path(__file__).resolve().parent
@@ -57,25 +58,56 @@ def validate_trips(value):
     return result
 
 def connect_db():
-    path=Path(os.environ.get("DRIVING_DB",str(DEFAULT_DB)))
-    path.parent.mkdir(parents=True,exist_ok=True)
-    conn=sqlite3.connect(path,timeout=10)
-    conn.execute("CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL)")
-    conn.execute("INSERT OR IGNORE INTO journal VALUES(1,0,'[]')")
-    conn.commit()
+    database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is not configured.")
+
+    conn = psycopg.connect(database_url)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS journal (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            revision BIGINT NOT NULL,
+            payload JSONB NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        INSERT INTO journal (id, revision, payload)
+        VALUES (1, 0, %s)
+        ON CONFLICT (id) DO NOTHING
+    """, (Jsonb([]),))
+
     return conn
+
 
 def read_local():
     with connect_db() as conn:
-        rev,payload=conn.execute("SELECT revision,payload FROM journal WHERE id=1").fetchone()
-    return {"revision":rev,"trips":json.loads(payload)}
+        rev, payload = conn.execute(
+            "SELECT revision, payload FROM journal WHERE id=1"
+        ).fetchone()
 
-def write_local(revision,trips):
-    if type(revision) is not int or revision<0: raise Invalid("Invalid revision.")
+    return {"revision": rev, "trips": payload}
+
+
+def write_local(revision, trips):
+    if type(revision) is not int or revision < 0:
+        raise Invalid("Invalid revision.")
+
     with connect_db() as conn:
-        cur=conn.execute("UPDATE journal SET revision=revision+1,payload=? WHERE id=1 AND revision=?",(json.dumps(trips,ensure_ascii=False),revision))
-        if cur.rowcount!=1: return None
-    return {"revision":revision+1}
+        cur = conn.execute(
+            """
+            UPDATE journal
+            SET revision = revision + 1, payload = %s
+            WHERE id = 1 AND revision = %s
+            """,
+            (Jsonb(trips), revision)
+        )
+
+        if cur.rowcount != 1:
+            return None
+
+    return {"revision": revision + 1}
 
 def databricks_table():
     return "`main`.`my_driving`.`trip_backups`"

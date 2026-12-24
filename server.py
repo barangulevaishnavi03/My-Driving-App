@@ -95,7 +95,12 @@ def connect_databricks():
     if client_id and secret:
         from databricks.sdk.core import Config, oauth_service_principal
         def provider():
-            return oauth_service_principal(Config(host="https://"+host,client_id=client_id,client_secret=secret))
+            return oauth_service_principal(Config(
+                host="https://"+host,
+                client_id=client_id,
+                client_secret=secret,
+                scopes=["sql"]
+            ))
         return sql.connect(server_hostname=host,http_path=path,credentials_provider=provider)
     if os.getenv("DATABRICKS_TOKEN"):
         return sql.connect(server_hostname=host,http_path=path,access_token=os.environ["DATABRICKS_TOKEN"])

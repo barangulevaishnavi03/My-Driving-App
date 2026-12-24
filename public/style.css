@@ -13,7 +13,7 @@
     height: 56px;
     object-fit: cover;
     border-radius: 8px;
-    background: white;
+    background: transparent;
     flex-shrink: 0;
 }
 

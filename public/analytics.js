@@ -33,6 +33,25 @@
     if (t.continuousMinutes!==null && t.continuousMinutes>t.duration) throw Error("Longest continuous drive cannot exceed total driving time.");
     if (t.breakMinutes===0 && t.continuousMinutes!==null && t.continuousMinutes!==t.duration) throw Error("With no recorded breaks, continuous and total driving time must match.");
     if (t.maxSpeed!==null && t.maxSpeed+0.1<t.distance/(t.duration/60)) throw Error("Maximum speed cannot be below calculated average speed.");
+    const pin=String(raw.startPincode??"").trim();
+    if(pin&&!/^[1-9][0-9]{5}$/.test(pin))throw Error("Enter a valid 6-digit Indian PIN code.");
+    t.startPincode=pin;
+    const gpsFields=["startLatitude","startLongitude","startAccuracy","startCapturedAt"];
+    const absent=gpsFields.map(k=>raw[k]===undefined||raw[k]===null||raw[k]==="");
+    if(absent.every(Boolean)){gpsFields.forEach(k=>t[k]=null);}
+    else{
+      if(absent.some(Boolean))throw Error("Incomplete start GPS capture.");
+      const nums=gpsFields.slice(0,3).map(k=>{
+        const v=raw[k];
+        return typeof v==="number"||(typeof v==="string"&&v.trim())?Number(v):NaN;
+      });
+      const [lat,lon,accuracy]=nums,captured=raw.startCapturedAt;
+      if(!nums.every(Number.isFinite)||lat < -90||lat > 90||lon < -180||lon > 180||accuracy < 0||accuracy > 20000000||
+        typeof captured!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(captured)||
+        !Number.isFinite(Date.parse(captured))||new Date(captured).toISOString()!==captured)throw Error("Invalid start GPS capture.");
+      gpsFields.slice(0,3).forEach((k,i)=>t[k]=nums[i]);
+      t.startCapturedAt=captured;
+    }
     t.sample=raw.sample===true;
     return t;
   }

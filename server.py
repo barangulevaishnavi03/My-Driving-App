@@ -1,25 +1,28 @@
-"""Single-user local HTTP service. Run: python server.py"""
-from datetime import datetime, timezone
+"""My Driving App: Render + Databricks only. No local trip database."""
+from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from threading import Lock
 import argparse
 import hmac
 import json
-import math
 import os
 import re
-import psycopg
-from psycopg.types.json import Jsonb
-import uuid
 
-ROOT = Path(__file__).resolve().parent
-PUBLIC = ROOT / "public"
-MAX_BODY = 15 * 1024 * 1024
-MAX_DATABRICKS = 1024 * 1024
-DEFAULT_DB = ROOT / "data" / "driving.sqlite3"
+ROOT=Path(__file__).resolve().parent
+PUBLIC=ROOT/"public"
+MAX_BODY=2*1024*1024
+MAX_JOURNAL=1024*1024
+RENDER_ORIGIN="https://my-driving-app.onrender.com"
 
-class Invalid(ValueError):
-    pass
+class Invalid(ValueError): pass
+class Unavailable(RuntimeError): pass
+
+def validate_coords(lat,lon):
+    if type(lat) not in (int,float) or type(lon) not in (int,float) or not -90<=lat<=90 or not -180<=lon<=180:
+        raise Invalid("Invalid latitude or longitude.")
 
 def validate_trips(value):
     if not isinstance(value,list) or len(value)>10000:
@@ -53,170 +56,144 @@ def validate_trips(value):
         c=t["continuousMinutes"]
         if c is not None and (c>t["duration"] or (t["breakMinutes"]==0 and c!=t["duration"])): raise Invalid("Invalid continuous driving duration.")
         if t["maxSpeed"] is not None and t["maxSpeed"]+.1<t["distance"]/(t["duration"]/60): raise Invalid("Maximum speed is below calculated average.")
+        pin=item.get("startPincode", "")
+        if not isinstance(pin,str) or (pin and not re.fullmatch(r"[1-9][0-9]{5}", pin)):
+            raise Invalid("Enter a valid 6-digit Indian PIN code.")
+        t["startPincode"]=pin
+        keys=("startLatitude","startLongitude","startAccuracy","startCapturedAt")
+        values=[item.get(k) for k in keys]
+        if all(v is None for v in values):
+            t.update(dict.fromkeys(keys))
+        else:
+            lat,lon,accuracy,captured=values
+            validate_coords(lat,lon)
+            if type(accuracy) not in (int,float) or not 0<=accuracy<=20000000:
+                raise Invalid("Invalid GPS accuracy.")
+            if not isinstance(captured,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",captured):
+                raise Invalid("Invalid GPS capture timestamp.")
+            try: datetime.strptime(captured,"%Y-%m-%dT%H:%M:%S.%fZ")
+            except ValueError: raise Invalid("Invalid GPS capture timestamp.") from None
+            t.update(zip(keys,values))
         t["sample"]=item.get("sample") is True
         result.append(t)
     return result
 
-def connect_db():
-    database_url = os.environ.get("DATABASE_URL")
-    if not database_url:
-        raise RuntimeError("DATABASE_URL is not configured.")
 
-    conn = psycopg.connect(database_url)
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS journal (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            revision BIGINT NOT NULL,
-            payload JSONB NOT NULL
-        )
-    """)
-
-    conn.execute("""
-        INSERT INTO journal (id, revision, payload)
-        VALUES (1, 0, %s)
-        ON CONFLICT (id) DO NOTHING
-    """, (Jsonb([]),))
-
-    return conn
-
-
-def read_local():
-    with connect_db() as conn:
-        rev, payload = conn.execute(
-            "SELECT revision, payload FROM journal WHERE id=1"
-        ).fetchone()
-
-    return {"revision": rev, "trips": payload}
-
-
-def write_local(revision, trips):
-    if type(revision) is not int or revision < 0:
-        raise Invalid("Invalid revision.")
-
-    with connect_db() as conn:
-        cur = conn.execute(
-            """
-            UPDATE journal
-            SET revision = revision + 1, payload = %s
-            WHERE id = 1 AND revision = %s
-            """,
-            (Jsonb(trips), revision)
-        )
-
-        if cur.rowcount != 1:
-            return None
-
-    return {"revision": revision + 1}
-
-def databricks_table():
-    return "`main`.`my_driving`.`trip_backups`"
+def journal_table():
+    parts=os.environ.get("DATABRICKS_JOURNAL_TABLE","main.my_driving.trip_journal").split(".")
+    if len(parts)!=3 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*",p) for p in parts):
+        raise Unavailable("Configure the journal table as catalog.schema.table.")
+    return ".".join("`"+p+"`" for p in parts)
 
 def connect_databricks():
-    try:
-        from databricks import sql
-    except ImportError:
-        raise Invalid("Install the optional Databricks dependencies first.") from None
+    from databricks import sql
     host=os.environ.get("DATABRICKS_SERVER_HOSTNAME","")
     path=os.environ.get("DATABRICKS_HTTP_PATH","")
-    if not host or not path: raise Invalid("Configure the Databricks hostname and SQL warehouse HTTP path on the server.")
-    if os.environ.get("DATABRICKS_CLIENT_ID") and os.environ.get("DATABRICKS_CLIENT_SECRET"):
+    if not host or not path: raise Unavailable("Configure the Databricks hostname and SQL warehouse HTTP path.")
+    client_id=os.getenv("DATABRICKS_CLIENT_ID")
+    secret=os.getenv("DATABRICKS_CLIENT_SECRET")
+    if client_id and secret:
         from databricks.sdk.core import Config, oauth_service_principal
         def provider():
-            cfg=Config(host="https://"+host,client_id=os.environ["DATABRICKS_CLIENT_ID"],client_secret=os.environ["DATABRICKS_CLIENT_SECRET"])
-            return oauth_service_principal(cfg)
+            return oauth_service_principal(Config(host="https://"+host,client_id=client_id,client_secret=secret))
         return sql.connect(server_hostname=host,http_path=path,credentials_provider=provider)
-    return sql.connect(
-    server_hostname=host,
-    http_path=path,
-    auth_type="databricks-oauth"
-)
+    if os.getenv("DATABRICKS_TOKEN"):
+        return sql.connect(server_hostname=host,http_path=path,access_token=os.environ["DATABRICKS_TOKEN"])
+    # Interactive OAuth retained for local development, not a reliable Render credential.
+    if os.getenv("DATABRICKS_AUTH_TYPE")=="databricks-oauth" and not os.getenv("PORT"):
+        return sql.connect(server_hostname=host,http_path=path,auth_type="databricks-oauth")
+    raise Unavailable("Configure unattended Databricks OAuth credentials or an approved access token on Render.")
 
-def backup_databricks(trips):
-    payload=json.dumps({"version":1,"trips":trips},ensure_ascii=False,separators=(",",":"))
-    if len(payload.encode("utf-8"))>MAX_DATABRICKS: raise Invalid("Databricks snapshot exceeds the 1 MB limit; download a JSON backup instead.")
-    table=databricks_table()
-    backup_id=str(uuid.uuid4())
-    created=datetime.now(timezone.utc).isoformat()
+def read_row(cur):
+    cur.execute(f"SELECT revision,payload_json FROM {journal_table()} WHERE journal_id=1 LIMIT 2")
+    rows=cur.fetchall()
+    if len(rows)!=1: raise Unavailable("Run databricks_setup.sql exactly once before connecting; the journal must contain one row.")
+    rev,payload=rows[0]
+    if type(rev) is not int or rev<0 or not isinstance(payload,str):
+        raise Unavailable("Invalid journal row.")
+    return rev,payload
+
+def read_journal():
     with connect_databricks() as conn:
         with conn.cursor() as cur:
-            cur.execute(f"INSERT INTO {table} (backup_id, created_at, trip_count, payload_json) VALUES (?, ?, ?, ?)", (backup_id,created,len(trips),payload))
-    return {"backup_id":backup_id,"created_at":created,"count":len(trips)}
+            rev,payload=read_row(cur)
+    # Existing data is never silently discarded.
+    return {"revision":rev,"trips":validate_trips(json.loads(payload))}
 
-def restore_databricks():
-    table=databricks_table()
+def write_journal(revision,trips):
+    if type(revision) is not int or revision<0: raise Invalid("Invalid revision.")
+    payload=json.dumps(trips,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+    if len(payload.encode("utf-8"))>MAX_JOURNAL: raise Invalid("This journal exceeds its 1 MiB safety limit. Export your records before expanding the storage model.")
     with connect_databricks() as conn:
         with conn.cursor() as cur:
-            cur.execute(f"SELECT backup_id, created_at, payload_json FROM {table} ORDER BY created_at DESC, backup_id DESC LIMIT 1")
-            row=cur.fetchone()
-    if row is None: return None
-    data=json.loads(row[2])
-    return {"backup_id":row[0],"created_at":row[1],"trips":validate_trips(data["trips"])}
+            rev,_=read_row(cur)
+            if rev!=revision: return None
+            # Single atomic conditional update prevents lost updates from stale clients.
+            cur.execute(f"UPDATE {journal_table()} SET revision=revision+1,payload_json=?,updated_at=current_timestamp() WHERE journal_id=1 AND revision=?",(payload,revision))
+            # Confirm the exact payload and revision without relying on driver rowcount.
+            rev,actual=read_row(cur)
+            if rev!=revision+1 or actual!=payload: return None
+    return {"revision":rev}
+
+# Keep requests to geocoding bounded; no background/continuous lookups.
+pin_lock=Lock()
+def lookup_pincode(lat,lon):
+    validate_coords(lat,lon)
+    key=os.environ.get("GEOAPIFY_API_KEY","")
+    if not key: raise Unavailable("Automatic PIN lookup is not configured. Enter the PIN manually.")
+    url="https://api.geoapify.com/v1/geocode/reverse?"+urlencode({"lat":lat,"lon":lon,"format":"json","limit":1,"apiKey":key})
+    if not pin_lock.acquire(blocking=False): raise Unavailable("PIN lookup is busy. Enter it manually or try again.")
+    try:
+        with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/2.0"}),timeout=8) as response:
+            result=json.loads(response.read(256*1024))
+        for row in result.get("results",[]):
+            pin=str(row.get("postcode","")).strip()
+            if row.get("country_code","").lower()=="in" and re.fullmatch(r"[1-9][0-9]{5}",pin):
+                return {"pincode":pin}
+        return {"pincode":None}
+    except Exception:
+        raise Unavailable("PIN lookup unavailable. Enter the PIN manually.") from None
+    finally: pin_lock.release()
+
+def allowed_origins():
+    return {os.getenv("DRIVING_ORIGIN",RENDER_ORIGIN).rstrip("/"),RENDER_ORIGIN,"https://localhost"}
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(PUBLIC),**kw)
     def end_headers(self):
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://my-driving-app.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-        )
-        self.send_header("Cache-Control", "no-store")
-
-        origin = self.headers.get("Origin")
-        expected = os.environ.get(
-            "DRIVING_ORIGIN",
-            "http://" + self.headers.get("Host", "")
-        )
-
-        if origin in {expected, "https://localhost"}:
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-            self.send_header(
-                "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept"
-            )
-            self.send_header(
-                "Access-Control-Allow-Methods",
-                "GET, POST, PUT, DELETE, OPTIONS"
-            )
-
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://my-driving-app.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Permissions-Policy","geolocation=(self)")
+        origin=self.headers.get("Origin")
+        if origin in allowed_origins():
+            self.send_header("Access-Control-Allow-Origin",origin)
+            self.send_header("Vary","Origin")
+            self.send_header("Access-Control-Allow-Headers","Authorization, Content-Type, Accept")
+            self.send_header("Access-Control-Allow-Methods","GET, POST, PUT, OPTIONS")
         super().end_headers()
-
-    def json_response(self, status, data):
-        body = json.dumps(data, ensure_ascii=False).encode()
+    def json_response(self,status,data):
+        body=json.dumps(data,ensure_ascii=False).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Length",str(len(body)))
         self.end_headers()
         self.wfile.write(body)
     def authorize(self):
-        origin = self.headers.get("Origin")
-        expected = os.environ.get(
-            "DRIVING_ORIGIN",
-            "http://" + self.headers.get("Host", "")
-        )
-        allowed_origins = {expected, "https://localhost"}
-
-        if origin and origin not in allowed_origins:
-            self.json_response(403, {"error": "Cross-origin request denied."})
-            return False
-
-        token = os.environ.get("DRIVING_API_TOKEN", "")
-        if token and not hmac.compare_digest(
-            self.headers.get("Authorization", ""), "Bearer " + token
-        ):
-            self.json_response(
-                401,
-                {"error": "Invalid or missing application server token."}
-            )
-            return False
-
+        origin=self.headers.get("Origin")
+        if origin and origin not in allowed_origins():
+            self.json_response(403,{"error":"Cross-origin request denied."});return False
+        token=os.environ.get("DRIVING_API_TOKEN","")
+        if len(token)<24:
+            self.json_response(503,{"error":"Set a strong DRIVING_API_TOKEN in Render before using the trip database."});return False
+        if not hmac.compare_digest(self.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
+            self.json_response(401,{"error":"Enter your application access token in Settings."});return False
         return True
     def read_body(self):
         if self.headers.get_content_type()!="application/json": raise Invalid("JSON body required.")
-        size=int(self.headers.get("Content-Length","0"))
+        try: size=int(self.headers.get("Content-Length","0"))
+        except ValueError: raise Invalid("Invalid request size.") from None
         if size<1 or size>MAX_BODY: raise Invalid("Invalid request size.")
         value=json.loads(self.rfile.read(size))
         if not isinstance(value,dict): raise Invalid("JSON object required.")
@@ -225,41 +202,27 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorize():return
         route=self.path.split("?",1)[0]
         try:
-            if route=="/api/trips" and method=="GET": self.json_response(200,read_local())
+            if route=="/api/trips" and method=="GET":
+                self.json_response(200,read_journal())
             elif route=="/api/trips" and method=="PUT":
                 data=self.read_body()
-                saved=write_local(data.get("revision"),validate_trips(data.get("trips")))
-                if saved is None:self.json_response(409,{"error":"Server records changed. Reconnect to the server and retry your edit."})
+                saved=write_journal(data.get("revision"),validate_trips(data.get("trips")))
+                if saved is None:self.json_response(409,{"error":"Server records changed. Refresh from Databricks and retry your edit."})
                 else:self.json_response(200,saved)
-            elif route=="/api/databricks/backup" and method=="POST":
+            elif route=="/api/pincode" and method=="POST":
                 data=self.read_body()
-                self.json_response(201,backup_databricks(validate_trips(data.get("trips"))))
-            elif route=="/api/databricks/latest" and method=="GET":
-                data=restore_databricks()
-                self.json_response(200,data) if data is not None else self.json_response(404,{"error":"No Databricks backup exists yet."})
+                self.json_response(200,lookup_pincode(data.get("latitude"),data.get("longitude")))
             else:self.json_response(404,{"error":"API endpoint not found."})
-        except (Invalid,json.JSONDecodeError,UnicodeDecodeError,ValueError) as exc:
-            self.json_response(400,{"error":str(exc) if isinstance(exc,Invalid) else "Invalid request data."})
+        except Invalid as exc:self.json_response(400,{"error":str(exc)})
+        except (json.JSONDecodeError,UnicodeDecodeError):self.json_response(400,{"error":"Invalid JSON data."})
+        except Unavailable as exc:self.json_response(503,{"error":str(exc)})
         except Exception as exc:
-            # Never return vendor error strings because they may include credentials.
             print("API operation failed:",type(exc).__name__,flush=True)
-            self.json_response(502,{"error":"Database operation failed. Check server configuration, warehouse access and permissions."})
+            self.json_response(502,{"error":"Databricks operation failed. Check configuration and warehouse availability; refresh before retrying a save."})
     def do_OPTIONS(self):
-        origin = self.headers.get("Origin")
-        expected = os.environ.get(
-            "DRIVING_ORIGIN",
-            "http://" + self.headers.get("Host", "")
-        )
-        allowed_origins = {expected, "https://localhost"}
-
-        if origin not in allowed_origins:
-            self.send_response(403)
-            self.end_headers()
-            return
-
-        self.send_response(204)
-        self.send_header("Access-Control-Max-Age", "600")
-        self.end_headers()
+        if self.headers.get("Origin") not in allowed_origins():
+            self.send_response(403);self.end_headers();return
+        self.send_response(204);self.send_header("Access-Control-Max-Age","600");self.end_headers()
     def do_GET(self):
         if self.path.startswith("/api/"):self.api("GET")
         else:super().do_GET()
@@ -270,9 +233,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--port",type=int,default=int(os.environ.get("PORT","8000")))
     args=p.parse_args()
-    server=ThreadingHTTPServer(("0.0.0.0",args.port),Handler)
+    server=ThreadingHTTPServer(("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1",args.port),Handler)
     print(f"My Driving App running on port {args.port}",flush=True)
-    print("Local development server; do not expose directly to the public internet.",flush=True)
     try:server.serve_forever()
     except KeyboardInterrupt:pass
     finally:server.server_close()

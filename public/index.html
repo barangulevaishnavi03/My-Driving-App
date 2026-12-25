@@ -10,7 +10,8 @@
 <script defer src="analytics.js?v=livegps1"></script>
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=livegps1"></script>
-<script defer src="app.js?v=livegps1"></script>
+<script defer src="live-routes.js?v=route1"></script>
+<script defer src="app.js?v=route1"></script>
 </head>
 <body>
 <div class="shell">
@@ -33,7 +34,44 @@
         <div class="panel-header">
           <div><h2>Current trip</h2><p id="dashboard-trip-status" role="status" aria-live="polite">Ready to start.</p></div>
         </div>
-        <div class="metrics" style="margin:12px 0">
+                <section id="route-logging-panel" style="border-top:1px solid #d9e4e6;padding-top:12px;margin:12px 0">
+          <div class="form-grid">
+            <label class="full">Route name (optional)
+              <input id="route-name-input" type="text" maxlength="120" placeholder="Dharmabad to Hyderabad or Hyd to Dab" list="route-name-options">
+              <datalist id="route-name-options">
+                <option value="Dharmabad to Hyderabad"></option>
+                <option value="Hyd to Dab"></option>
+              </datalist>
+            </label>
+            <div class="button-row full">
+              <button id="route-load" type="button" class="secondary" disabled>Load route alarms</button>
+            </div>
+          </div>
+          <p class="hint" id="route-config-status" role="status">Load a named route to enable its GPS alarms.</p>
+          <p class="hint" id="route-upload-status" role="status">GPS points will be saved during an active trip.</p>
+          <button id="route-retry" type="button" class="secondary" disabled style="margin-top:8px">Retry pending uploads</button>
+          <div id="route-data" hidden>
+            <p id="route-alarm-notice" class="info" role="status" hidden style="margin:12px 0"></p>
+            <details style="margin-top:12px">
+              <summary style="font-weight:650;cursor:pointer">Manage route alarms</summary>
+              <p class="hint">Set alarms while parked. Add the same coordinates twice to use both 5 km and 1 km thresholds.</p>
+              <div class="form-grid" style="margin-top:10px">
+                <label class="full">Alarm name<input id="route-alarm-name" maxlength="80" placeholder="e.g. Rest stop"></label>
+                <label>Latitude<input id="route-alarm-lat" type="number" min="-90" max="90" step="any" placeholder="Decimal latitude"></label>
+                <label>Longitude<input id="route-alarm-lon" type="number" min="-180" max="180" step="any" placeholder="Decimal longitude"></label>
+                <label>Trigger radius<select id="route-alarm-radius"><option value="5">5 km</option><option value="1">1 km</option></select></label>
+                <div style="align-self:end"><button id="route-add-alarm" type="button" class="primary">Add alarm</button></div>
+              </div>
+              <div id="route-alarms-list" style="margin-top:12px"><p class="hint">Load a route first.</p></div>
+            </details>
+            <details open style="margin-top:12px">
+              <summary style="font-weight:650;cursor:pointer">Alarm logs</summary>
+              <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>
+            </details>
+          </div>
+          <p class="hint">GPS samples are saved once per trip minute while tracking is active and a fresh fix is available. Alarms use straight-line GPS distance, checked on each good fix. No sound or background notifications yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
+        </section>
+<div class="metrics" style="margin:12px 0">
           <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>
           <div class="metric"><div class="label">GPS DISTANCE</div><div class="value" id="live-distance">—</div><div class="detail">Estimated travelled route</div></div>
           <div class="metric"><div class="label">AVERAGE SPEED</div><div class="value" id="live-average">—</div><div class="detail">GPS distance / active time</div></div>

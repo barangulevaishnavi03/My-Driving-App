@@ -63,6 +63,7 @@ const form=$("trip-form"),dialog=$("trip-dialog");
 // Dashboard GPS tracker. Route geometry stays in memory; only a completed trip is saved.
 let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null;
 const Tracker=window.DriveTripTracker;
+const LiveRoutes=window.DriveLiveRoutes.create({request:(...args)=>request(...args)});
 const tripClockTime=d=>String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
 const tripClockLabel=d=>A.localDate(d)+" "+tripClockTime(d);
 function textIfChanged(id,value){const n=$(id);if(n.textContent!==value)n.textContent=value;}
@@ -101,13 +102,16 @@ function renderDashboardTripTiming(){
     textIfChanged("live-location-detail","No GPS fix yet.");link.hidden=true;link.removeAttribute("href");
   }
   Tracker.drawTrace($("live-route-canvas"),d);
+  LiveRoutes.render(d,connected,busy);
 }
 $("start-trip-time").addEventListener("click",()=>{
   if(!connected||busy||dashboardTrip)return;
+  if(!LiveRoutes.prepareStart())return;
   window.DriveGPS.clearDraft();
   dashboardTrip=new Tracker.TripTracker({id:id(),geo:window.isSecureContext?navigator.geolocation:null,
     lookupPin:async(lat,lon)=>(await window.DriveAPI.lookupPincode(lat,lon))?.pincode,
     onChange:()=>renderDashboardTripTiming()});
+  LiveRoutes.start(dashboardTrip);
   dashboardTrip.begin();
 });
 $("pause-trip-time").addEventListener("click",()=>{if(!busy)dashboardTrip?.pause();});

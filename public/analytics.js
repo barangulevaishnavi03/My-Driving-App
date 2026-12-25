@@ -8,6 +8,17 @@
     const d = new Date(x+"T12:00:00");
     return !Number.isNaN(+d) && localDate(d) === x;
   }
+  // Interpret the entered calendar date/time in one local time zone (e.g. IST).
+  // UTC arithmetic here avoids browser time-zone-dependent parsing of wall times.
+  function tripElapsedMinutes(date, time, endDate, endTime) {
+    const validTime = x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
+    if (!validDate(date) || !validDate(endDate) || !validTime(time) || !validTime(endTime))
+      throw Error("Enter valid start and end dates and times.");
+    const minutes = (Date.parse(endDate+"T"+endTime+":00Z") - Date.parse(date+"T"+time+":00Z")) / 60000;
+    if (!Number.isFinite(minutes) || minutes < 1)
+      throw Error("End time must be at least one minute after start time.");
+    return minutes;
+  }
   function normalize(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid trip record.");
     const t = {};
@@ -26,8 +37,20 @@
       if (value !== null && (!Number.isFinite(value)||value<min||value>max||(integer&&!Number.isInteger(value)))) throw Error("Invalid "+k+" value.");
       t[k] = value;
     }
-    if (t.distance === null || t.duration === null) throw Error("Distance and driving duration are required.");
+    // Old records have no arrival timestamp and retain their existing duration.
+    t.endDate = String(raw.endDate ?? "").trim();
+    t.endTime = String(raw.endTime ?? "").trim();
     t.breakMinutes ??= 0;
+    if (t.endDate || t.endTime) {
+      const elapsed = tripElapsedMinutes(t.date, t.time, t.endDate, t.endTime);
+      const duration = elapsed - t.breakMinutes;
+      if (!Number.isInteger(duration) || duration < 1 || duration > 10080)
+        throw Error("Driving time must be 1 to 10,080 minutes after subtracting breaks.");
+      if (t.duration !== null && t.duration !== duration)
+        throw Error("Driving time must match the recorded start/end times and breaks.");
+      t.duration = duration;
+    }
+    if (t.distance === null || t.duration === null) throw Error("Distance and driving duration are required.");
     if ((t.odometerStart===null)!==(t.odometerEnd===null)) throw Error("Enter both odometer readings or leave both blank.");
     if (t.odometerStart!==null && (t.odometerEnd<=t.odometerStart || Math.abs(t.distance-(t.odometerEnd-t.odometerStart))>.11)) throw Error("Distance must match the increasing odometer readings.");
     if (t.continuousMinutes!==null && t.continuousMinutes>t.duration) throw Error("Longest continuous drive cannot exceed total driving time.");
@@ -99,6 +122,6 @@
     if(m.sampleCount)facts.unshift({title:"Sample data included",detail:m.sampleCount+" sample trip(s) are included in these calculations."});
     return facts;
   }
-  const api={normalize,localDate,filterPeriod,summarize,group,routeGroups,daily,timeOfDay,insights};
+  const api={normalize,localDate,tripElapsedMinutes,filterPeriod,summarize,group,routeGroups,daily,timeOfDay,insights};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveAnalytics=api;
 })(typeof window!=="undefined"?window:globalThis);

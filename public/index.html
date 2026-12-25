@@ -72,8 +72,15 @@
   <div class="dialog-header"><div><h2 id="form-title">Record a trip</h2><p>Capture the start before departure; complete trip details after arrival. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>
   <div class="form-content">
     <fieldset><legend>Journey</legend><div class="form-grid">
-      <label>Date *<input name="date" type="date" required></label>
-      <label>Departure time *<input name="time" type="time" required></label>
+      <div class="full button-row">
+        <button type="button" class="primary" id="start-trip-time">Start Trip</button>
+        <button type="button" class="secondary" id="end-trip-time">End Trip</button>
+      </div>
+      <p class="full hint" id="trip-timing-status" role="status">Tap Start Trip when parked before departure.</p>
+      <label>Start date *<input name="date" type="date" required></label>
+      <label>Start time *<input name="time" type="time" required></label>
+      <label>End date<input name="endDate" type="date"></label>
+      <label>End time<input name="endTime" type="time"></label>
       <label>Origin *
     <select id="origin-choice" required>
         <option value="">Select origin</option>
@@ -139,7 +146,8 @@
       <label>Start odometer (km)<input name="odometerStart" type="number" min="0" max="10000000" step="0.1"></label>
       <label>End odometer (km)<input name="odometerEnd" type="number" min="0" max="10000000" step="0.1"></label>
       <label>Distance (km) *<input name="distance" required type="number" min="0.1" max="100000" step="0.1"></label>
-      <label>Driving time (minutes) *<input name="duration" required type="number" min="1" max="10080" step="1"></label>
+      <label>Driving time (minutes)<input name="duration" type="number" min="1" max="10080" step="1" readonly></label>
+      <label>Average speed (km/h)<input id="trip-average-speed" type="text" readonly placeholder="Calculated automatically"></label>
       <label>Break time (minutes)<input name="breakMinutes" type="number" min="0" max="10080" step="1" value="0"></label>
       <label>Longest continuous drive (minutes)<input name="continuousMinutes" type="number" min="1" max="10080" step="1"></label>
       <label>Maximum recorded speed (km/h)<input name="maxSpeed" type="number" min="0" max="400" step="0.1"></label>

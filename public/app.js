@@ -54,19 +54,102 @@ function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerH
 function render(){
   $("storage-label").textContent=connected?"Databricks · connected":"Databricks · not connected";
   for(const k of ["add-trip","export-csv","backup","import-file","sample","remove-sample"])$(k).disabled=!connected||busy;
-  renderDashboard();renderTrips();renderAnalysis();
+  renderDashboard();renderTrips();renderAnalysis();renderDashboardTripTiming();
   if(!connected)document.querySelectorAll("button[data-edit],button[data-delete]").forEach(b=>b.disabled=true);
 }
 const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURNEYS","Trip history"],insights:["YOUR DRIVING PATTERNS","Pattern analysis"],settings:["YOUR DATA","Settings & backup"]};
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
-// Start/end trip timing. In this version an unsaved trip lives in the open form only.
-let legacyTripTiming = false;
-function setTripClock(dateField, timeField) {
-  const now = new Date();
-  form.elements[dateField].value = A.localDate(now);
-  form.elements[timeField].value = String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");
+// Main-page trip controls. In-progress data is deliberately held in memory only.
+let dashboardTrip=null, finishingDashboardTrip=false, legacyTripTiming=false;
+const tripClockTime=d=>String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
+const tripClockLabel=d=>A.localDate(d)+" "+tripClockTime(d);
+function renderDashboardTripTiming(){
+  const draft=dashboardTrip;
+  $("start-trip-time").disabled=!connected||busy||!!draft;
+  $("end-trip-time").disabled=!connected||busy||!draft;
+  $("add-trip").disabled=!connected||busy||!!draft;
+  $("end-trip-time").textContent=draft?.end?"Complete trip details":"End Trip";
+  $("discard-trip-time").hidden=!draft;
+  $("discard-trip-time").disabled=busy;
+  $("dashboard-trip-status").textContent=!draft?"Ready to start.":draft.end
+    ?"Ended at "+tripClockLabel(draft.end)+" · awaiting trip details"
+    :"Trip in progress · started "+tripClockLabel(draft.start);
+  $("dashboard-trip-gps").textContent=draft?.gpsMessage||
+    "Start Trip captures the time and attempts one GPS/PIN lookup. Use only while parked.";
 }
+function captureDashboardStart(draft){
+  // Geolocation is requested only by the explicit Start Trip click, never by End Trip.
+  const active=()=>dashboardTrip===draft&&!draft.end;
+  if(!window.isSecureContext||!navigator.geolocation){
+    draft.gpsMessage="GPS unavailable. Start time recorded; enter the start PIN manually after arrival.";
+    renderDashboardTripTiming();return;
+  }
+  draft.gpsMessage="Capturing start GPS… remain parked until location is captured.";
+  renderDashboardTripTiming();
+  try{
+    navigator.geolocation.getCurrentPosition(async position=>{
+      if(!active())return;
+      const {latitude,longitude,accuracy}=position.coords;
+      if(![latitude,longitude,accuracy].every(Number.isFinite)||Math.abs(latitude)>90||Math.abs(longitude)>180||accuracy<0||accuracy>20000000){
+        draft.gpsMessage="Invalid GPS response. Start time recorded; enter PIN manually.";
+        renderDashboardTripTiming();return;
+      }
+      let capturedAt;
+      try{capturedAt=new Date(position.timestamp).toISOString();}catch(_){
+        draft.gpsMessage="Invalid GPS timestamp. Enter the start PIN manually.";
+        renderDashboardTripTiming();return;
+      }
+      draft.gps={startLatitude:latitude,startLongitude:longitude,startAccuracy:accuracy,startCapturedAt:capturedAt};
+      draft.gpsMessage="Start GPS captured. Looking up PIN…";
+      renderDashboardTripTiming();
+      try{
+        const result=await window.DriveAPI.lookupPincode(latitude,longitude);
+        if(!active())return;
+        if(typeof result?.pincode==="string"&&/^[1-9][0-9]{5}$/.test(result.pincode)){
+          draft.pin=result.pincode;
+          draft.gpsMessage="Start GPS captured · PIN "+draft.pin;
+        }else draft.gpsMessage="Start GPS captured. No PIN found; enter it manually after arrival.";
+      }catch(_){
+        if(!active())return;
+        draft.gpsMessage="Start GPS captured. PIN lookup unavailable; enter it manually.";
+      }
+      if(active())renderDashboardTripTiming();
+    },()=>{
+      if(!active())return;
+      draft.gpsMessage="Start GPS not captured. Start time recorded; enter the PIN manually.";
+      renderDashboardTripTiming();
+    },{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+  }catch(_){
+    draft.gpsMessage="Start GPS unavailable. Start time recorded; enter the PIN manually.";
+    renderDashboardTripTiming();
+  }
+}
+$("start-trip-time").addEventListener("click",()=>{
+  if(!connected||busy||dashboardTrip)return;
+  // Preserve timestamps independently of GPS success/failure; GPS never changes them.
+  dashboardTrip={id:id(),start:new Date(),end:null,gps:null,pin:"",gpsMessage:""};
+  window.DriveGPS.clearDraft();
+  renderDashboardTripTiming();
+  captureDashboardStart(dashboardTrip);
+});
+$("end-trip-time").addEventListener("click",()=>{
+  if(!connected||busy||!dashboardTrip)return;
+  if(!dashboardTrip.end){
+    dashboardTrip.end=new Date();
+    dashboardTrip.gpsMessage=dashboardTrip.gps?(dashboardTrip.pin?"Start GPS captured · PIN "+dashboardTrip.pin:"Start GPS captured · PIN can be entered manually."):"Start GPS not captured · enter PIN manually.";
+  }
+  renderDashboardTripTiming();
+  openTrip(null,true);
+});
+$("discard-trip-time").addEventListener("click",()=>{
+  if(busy||!dashboardTrip)return;
+  if(!confirm("Discard this unsaved trip and its start/end times?"))return;
+  dashboardTrip=null;
+  finishingDashboardTrip=false;
+  window.DriveGPS.clearDraft();
+  renderDashboardTripTiming();
+});
 function refreshTripTiming(requireComplete=false) {
   const f=form.elements, status=$("trip-timing-status");
   const anyEnd=Boolean(f.endDate.value || f.endTime.value);
@@ -77,8 +160,8 @@ function refreshTripTiming(requireComplete=false) {
       message="Older trip: saved driving time retained. Enter an end date/time to calculate it automatically.";
     } else {
       f.duration.value="";
-      if (!f.date.value || !f.time.value) throw Error("Tap Start Trip to record your departure time.");
-      if (!f.endDate.value || !f.endTime.value) throw Error("Tap End Trip at arrival, or enter the end date and time.");
+      if (!f.date.value || !f.time.value) throw Error("Enter a valid start date and time.");
+      if (!f.endDate.value || !f.endTime.value) throw Error("Enter a valid end date and time.");
       if (f.breakMinutes.validity.badInput) throw Error("Enter valid break minutes.");
       const breaks=Number(f.breakMinutes.value||0);
       const elapsed=A.tripElapsedMinutes(f.date.value,f.time.value,f.endDate.value,f.endTime.value);
@@ -95,26 +178,32 @@ function refreshTripTiming(requireComplete=false) {
   const distance=Number(f.distance.value), duration=Number(f.duration.value);
   $("trip-average-speed").value=distance>0&&duration>0?(distance*60/duration).toFixed(1):"";
   status.textContent=message;
-  $("end-trip-time").disabled=!f.date.value||!f.time.value;
 }
-function openTripTiming(trip) {
+function openTripTiming(trip, fromDashboard=false) {
   legacyTripTiming=Boolean(trip&&!trip.endDate&&!trip.endTime);
-  // New trip begins only when Start Trip is pressed (or the user enters times).
-  if (!trip) { form.elements.date.value=""; form.elements.time.value=""; }
+  finishingDashboardTrip=!!fromDashboard;
+  const f=form.elements;
+  if(fromDashboard){
+    f.date.value=A.localDate(dashboardTrip.start);
+    f.time.value=tripClockTime(dashboardTrip.start);
+    f.endDate.value=A.localDate(dashboardTrip.end);
+    f.endTime.value=tripClockTime(dashboardTrip.end);
+    // Restore the actual departure GPS snapshot, not the current arrival location.
+    // Passing a snapshot uses DriveGPS's existing-record path and avoids stale manual drafts.
+    window.DriveGPS.open({...dashboardTrip.gps,startPincode:dashboardTrip.pin||""});
+  }else{
+    window.DriveGPS.open(trip);
+  }
+  $("gps-start-capture").hidden=fromDashboard;
+  const gpsHint=document.querySelector("#gps-capture .hint");
+  if(gpsHint)gpsHint.textContent=fromDashboard
+    ?"Only the location captured at Start Trip is used. You may correct the PIN or clear the location; no arrival GPS is collected."
+    :"While parked, capture your current GPS position before departure. Your coordinates will be saved with this trip and sent through Render to Geoapify for an automatic PIN-code suggestion.";
+  if(fromDashboard)$("gps-draft-status").textContent=dashboardTrip.gps
+    ?"Location captured at departure. Check the PIN before saving."
+    :"No start GPS was captured. Enter the starting PIN code manually if known.";
   refreshTripTiming();
 }
-$("start-trip-time").addEventListener("click",()=>{
-  const f=form.elements;
-  if ((f.endDate.value||f.endTime.value) && !confirm("Set a new start time and clear the recorded end time?")) return;
-  legacyTripTiming=false;
-  setTripClock("date","time");
-  f.endDate.value=""; f.endTime.value="";
-  refreshTripTiming();
-});
-$("end-trip-time").addEventListener("click",()=>{
-  setTripClock("endDate","endTime");
-  refreshTripTiming();
-});
 form.addEventListener("input", e=>{
   if (["date","time","endDate","endTime","breakMinutes","distance","duration","odometerStart","odometerEnd"].includes(e.target.name))
     refreshTripTiming();
@@ -123,18 +212,24 @@ function unsavedStartedTrip() {
   return dialog.open && !editing && Boolean(form.elements.date.value && form.elements.time.value);
 }
 window.addEventListener("beforeunload",e=>{
-  if(unsavedStartedTrip()) { e.preventDefault(); e.returnValue=""; }
+  if(dashboardTrip||unsavedStartedTrip()) { e.preventDefault(); e.returnValue=""; }
 });
 
-function openTrip(trip){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
+function openTrip(trip, fromDashboard=false){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
 syncDestinationChoice();
 syncVehicleChoice();
-openTripTiming(trip);window.DriveGPS.open(trip);dialog.showModal();}
-function closeTrip(){if(!busy&&(!unsavedStartedTrip()||confirm("Discard this unsaved trip? Start time will not be retained.")))dialog.close();}
+openTripTiming(trip,fromDashboard);dialog.showModal();}
+function canCloseTrip(){
+  if(busy)return false;
+  if(finishingDashboardTrip&&dashboardTrip)
+    return confirm("Close trip details? Start and end times will remain on the dashboard, but unsaved entry fields will be discarded.");
+  return !unsavedStartedTrip()||confirm("Discard unsaved trip details?");
+}
+function closeTrip(){if(canCloseTrip())dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
 form.elements.odometerStart.addEventListener("input",calcDistance);form.elements.odometerEnd.addEventListener("input",calcDistance);
-form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{refreshTripTiming(true);const record=A.normalize({...Object.fromEntries(new FormData(form)),id:editing?.id??id(),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
-$("add-trip").onclick=()=>openTrip();$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(busy||(unsavedStartedTrip()&&!confirm("Discard this unsaved trip? Start time will not be retained.")))e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
+form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{refreshTripTiming(true);const record=A.normalize({...Object.fromEntries(new FormData(form)),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
+$("add-trip").onclick=()=>openTrip();$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(!canCloseTrip())e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.view)navigate(b.dataset.view);if(b.dataset.goto)navigate(b.dataset.goto);if(b.dataset.edit){const t=trips.find(x=>x.id===b.dataset.edit);if(t)openTrip(t);}if(b.dataset.delete){const t=trips.find(x=>x.id===b.dataset.delete);if(t&&confirm("Delete this trip?")){try{await persist(trips.filter(x=>x.id!==t.id));notice("Trip deleted from Databricks.");}catch(error){notice(error.message,true);}}}});
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function csvCell(x){let s=String(x??"");if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}

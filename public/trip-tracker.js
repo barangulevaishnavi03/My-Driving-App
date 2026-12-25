@@ -27,8 +27,8 @@ function formatDuration(ms){
   return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,"0")).join(":");
 }
 class TripTracker{
-  constructor({id,geo,now=()=>Date.now(),onChange=()=>{},lookupPin=async()=>"",setTimer=setTimeout,clearTimer=clearTimeout}){
-    this.id=id;this.geo=geo;this.now=now;this.onChange=onChange;this.lookupPin=lookupPin;this.setTimer=setTimer;this.clearTimer=clearTimer;
+  constructor({id,geo,now=()=>Date.now(),onChange=()=>{},lookupPin=async()=>"",setTimer=(fn,ms)=>root.setTimeout(fn,ms),clearTimer=timer=>root.clearTimeout(timer)}){
+    this.id=id;this.geo=geo;this.now=now;this.onChange=onChange;this.lookupPin=lookupPin;this.setTimer=(fn,ms)=>setTimer(fn,ms);this.clearTimer=timer=>clearTimer(timer);
     this.phase="ready";this.start=null;this.end=null;this.pauseAt=null;this.breaks=[];this.watchId=null;
     this.run=0;this.anchor=null;this.lastGoodAt=null;this.live=null;this.startPoint=null;this.endPoint=null;
     this.startPin="";this.endPin="";this.distanceKm=0;this.fixes=0;this.gaps=0;this.trace=[];this.traceCount=0;
@@ -135,42 +135,71 @@ class TripTracker{
     breaks=Math.min(elapsed,breaks);
     return {elapsedMs:elapsed,breakMs:breaks,activeMs:elapsed-breaks,breakCount:this.breaks.length+(this.pauseAt!==null?1:0)};
   }
-  // Stop records the click time immediately. A new, single arrival fix is requested
-  // while stationary; no watch remains active. Stop from paused is supported.
+  // Stop always freezes timing immediately and releases the trip-entry form.
+  // Browser timers must be called through their Window receiver, not as tracker methods.
+  // GPS and PIN lookup are optional, time-bounded operations, never a save prerequisite.
   async stop(){
     if(this.disposed||!["running","paused"].includes(this.phase))return;
-    const wasRunning=this.phase==="running";this.end=new Date(this.now());
+    const wasRunning=this.phase==="running";
+    this.end=new Date(this.now());
     if(this.pauseAt!==null){this.breaks.push({from:this.pauseAt,to:Math.max(this.pauseAt,+this.end)});this.pauseAt=null;}
-    this.phase="stopping";this.clearWatch();
-    this.message="Capturing arrival GPS… remain parked.";this.changed();
-    const point=await new Promise(resolve=>{
-      let done=false;
-      const finish=p=>{if(done)return;done=true;if(this.endTimer!==null){this.clearTimer(this.endTimer);this.endTimer=null;}this.cancelEnd=null;resolve(p);};
-      this.cancelEnd=()=>finish(null);
-      if(!this.geo?.getCurrentPosition){finish(null);return;}
-      this.endTimer=this.setTimer(()=>finish(null),15000);
-      try{
-        this.geo.getCurrentPosition(position=>{
-          const p=readPosition(position,this.now());
-          finish(p&&p.t>=+this.end-2000?p:null);
-        },()=>finish(null),{enableHighAccuracy:true,timeout:14000,maximumAge:0});
-      }catch(_){finish(null);}
-    });
-    if(this.disposed)return;
-    if(point){
-      this.endPoint=point;this.live=point;
-      // A fresh final fix can finish the active segment, but never bridges a break.
-      if(wasRunning)this.acceptDistance(point);
-      this.message="Arrival GPS captured. Looking up PIN…";this.changed();
-      let timer;
-      try{
-        await Promise.race([this.pinFor(point,"end"),new Promise(resolve=>{timer=this.setTimer(resolve,8000);})]);
-      }finally{if(timer!==undefined)this.clearTimer(timer);}
+    this.phase="stopping";
+    this.clearWatch();
+    this.message="Capturing arrival GPS (up to 8 seconds)… remain parked.";
+    try{
+      this.changed();
+      const point=await new Promise(resolve=>{
+        let done=false;
+        const finish=p=>{
+          if(done)return;
+          done=true;
+          const timer=this.endTimer;
+          this.endTimer=null;
+          this.cancelEnd=null;
+          // Cleanup must never prevent the promise from resolving.
+          if(timer!==null){try{this.clearTimer(timer);}catch(_){}}
+          resolve(p);
+        };
+        this.cancelEnd=()=>finish(null);
+        if(!this.geo?.getCurrentPosition){finish(null);return;}
+        try{
+          // Permission prompts, unavailable GPS or browser errors must not block entry.
+          this.endTimer=this.setTimer(()=>finish(null),8000);
+          this.geo.getCurrentPosition(position=>{
+            try{
+              const p=readPosition(position,this.now());
+              finish(p&&p.t>=+this.end-2000?p:null);
+            }catch(_){finish(null);}
+          },()=>finish(null),{enableHighAccuracy:true,timeout:7500,maximumAge:0});
+        }catch(_){finish(null);}
+      });
+      if(this.disposed)return;
+      if(point){
+        this.endPoint=point;this.live=point;
+        if(wasRunning)this.acceptDistance(point);
+        this.message="Arrival GPS captured. Looking up PIN briefly…";
+        this.changed();
+        let timer=null;
+        try{
+          await Promise.race([
+            this.pinFor(point,"end"),
+            new Promise(resolve=>{timer=this.setTimer(resolve,2000);})
+          ]);
+        }catch(_){/* A missing PIN never prevents saving. */}
+        finally{if(timer!==null){try{this.clearTimer(timer);}catch(_){}}}
+      }
+    }catch(error){
+      // Unexpected API or timer errors must still leave a usable, stopped trip.
+      console.warn("Optional arrival capture did not finish:",error?.name||"error");
+    }finally{
+      if(!this.disposed){
+        this.phase="finished";
+        this.message=this.endPoint
+          ?"Arrival GPS captured. Review the endpoint and PIN before saving."
+          :"Arrival GPS unavailable. Enter destination PIN and distance manually if needed.";
+        try{this.changed();}catch(error){console.warn("Trip completion display update failed:",error?.name||"error");}
+      }
     }
-    if(this.disposed)return;
-    this.phase="finished";
-    this.message=point?"Arrival GPS captured. Review the endpoint and PIN before saving.":"Arrival GPS unavailable. Enter destination PIN and check the distance manually.";
-    this.changed();
   }
   metadata(){
     if(!this.start||!this.end)return null;

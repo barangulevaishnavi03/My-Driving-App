@@ -51,6 +51,23 @@ def validate_trips(value):
             t[key]=v
         if t["distance"] is None or t["duration"] is None: raise Invalid("Distance and duration are required.")
         t["breakMinutes"]=t["breakMinutes"] or 0
+        # Existing trips without an end time remain valid and unchanged.
+        end_date=item.get("endDate","")
+        end_time=item.get("endTime","")
+        if not isinstance(end_date,str) or not isinstance(end_time,str):
+            raise Invalid("Invalid end date or time.")
+        t["endDate"],t["endTime"]=end_date.strip(),end_time.strip()
+        if t["endDate"] or t["endTime"]:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",t["endDate"]) or not re.fullmatch(r"\d{2}:\d{2}",t["endTime"]):
+                raise Invalid("Enter both valid end date and end time.")
+            try:
+                start=datetime.strptime(t["date"]+" "+t["time"],"%Y-%m-%d %H:%M")
+                end=datetime.strptime(t["endDate"]+" "+t["endTime"],"%Y-%m-%d %H:%M")
+            except ValueError: raise Invalid("Invalid trip start or end date/time.") from None
+            elapsed=int((end-start).total_seconds()/60)
+            expected=elapsed-t["breakMinutes"]
+            if not 1<=expected<=10080 or t["duration"]!=expected:
+                raise Invalid("Driving time must match start/end times minus breaks.")
         a,b=t["odometerStart"],t["odometerEnd"]
         if (a is None)!=(b is None) or (a is not None and (b<=a or abs(t["distance"]-(b-a))>.11)): raise Invalid("Invalid odometer readings.")
         c=t["continuousMinutes"]

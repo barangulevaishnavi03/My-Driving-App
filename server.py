@@ -310,6 +310,13 @@ class Handler(SimpleHTTPRequestHandler):
             elif route=="/api/pincode" and method=="POST":
                 data=self.read_body()
                 self.json_response(200,lookup_pincode(data.get("latitude"),data.get("longitude")))
+            elif route in ("/api/live-route","/api/route-alarms","/api/route-alarms/disable","/api/live-route/events"):
+                import live_routes
+                try:
+                    result=live_routes.handle(method,self.path,self.read_body,connect_databricks,journal_table())
+                except live_routes.RouteError as exc:
+                    raise Invalid(str(exc)) from None
+                self.json_response(200,result)
             else:self.json_response(404,{"error":"API endpoint not found."})
         except Invalid as exc:self.json_response(400,{"error":str(exc)})
         except (json.JSONDecodeError,UnicodeDecodeError):self.json_response(400,{"error":"Invalid JSON data."})

@@ -105,7 +105,22 @@
            hidden>
 </div>
       </label>
-      <label>Vehicle *<input name="vehicle" required maxlength="100" placeholder="e.g. My car" list="vehicle-options"><datalist id="vehicle-options"></datalist></label>
+      <label>Vehicle *
+    <select id="vehicle-choice" required>
+        <option value="">Select vehicle</option>
+        <option value="MH24CD6000">MH24CD6000</option>
+        <option value="MH13CS2517">MH13CS2517</option>
+        <option value="__other__">Other</option>
+    </select>
+
+    <input type="text"
+           name="vehicle"
+           id="custom-vehicle"
+           maxlength="100"
+           placeholder="Enter car number"
+           hidden>
+</label>
+      required maxlength="100" placeholder="e.g. My car" list="vehicle-options"><datalist id="vehicle-options"></datalist></label>
       <label>Road type *<select name="roadType" required><option>City</option><option>Highway</option><option>Mixed</option></select></label>
     </div></fieldset>
     <fieldset id="gps-capture"><legend>Start location (optional)</legend>

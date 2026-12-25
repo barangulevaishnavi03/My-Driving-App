@@ -24,6 +24,59 @@ def validate_coords(lat,lon):
     if type(lat) not in (int,float) or type(lon) not in (int,float) or not -90<=lat<=90 or not -180<=lon<=180:
         raise Invalid("Invalid latitude or longitude.")
 
+def tracking_iso(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",value):
+        raise Invalid("Invalid tracking timestamp.")
+    try: return datetime.strptime(value,"%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError: raise Invalid("Invalid tracking timestamp.") from None
+
+def tracking_ms(delta):
+    return delta.days*86400000+delta.seconds*1000+delta.microseconds//1000
+
+def validate_tracking(raw):
+    if raw is None: return None
+    if not isinstance(raw,dict): raise Invalid("Invalid tracking details.")
+    start,end=tracking_iso(raw.get("startedAt")),tracking_iso(raw.get("endedAt"))
+    elapsed=tracking_ms(end-start)
+    if not 0<elapsed<=14*86400000: raise Invalid("Invalid tracked journey duration.")
+    def offset(v):
+        if type(v) is not int or not -840<=v<=840: raise Invalid("Invalid tracking time zone.")
+        return v
+    pauses=raw.get("breaks")
+    if not isinstance(pauses,list) or len(pauses)>1000: raise Invalid("Invalid tracked breaks.")
+    prev=start
+    break_ms=0
+    breaks=[]
+    for b in pauses:
+        if not isinstance(b,dict): raise Invalid("Invalid break.")
+        a,z=tracking_iso(b.get("from")),tracking_iso(b.get("to"))
+        if a<prev or z<a or z>end: raise Invalid("Invalid break sequence.")
+        prev=z
+        break_ms+=tracking_ms(z-a)
+        breaks.append({"from":b["from"],"to":b["to"]})
+    active=elapsed-break_ms
+    if active<=0 or max(1,(active+30000)//60000)>10080 or (break_ms+30000)//60000>10080:
+        raise Invalid("Invalid tracked driving or break duration.")
+    distance=raw.get("estimatedDistanceKm")
+    if type(distance) not in (float,int) or not 0<=distance<=100000: raise Invalid("Invalid GPS distance estimate.")
+    def count(v):
+        if type(v) is not int or not 0<=v<=1000000: raise Invalid("Invalid GPS counts.")
+        return v
+    return {"startedAt":raw["startedAt"],"endedAt":raw["endedAt"],
+        "startOffsetMinutes":offset(raw.get("startOffsetMinutes")),"endOffsetMinutes":offset(raw.get("endOffsetMinutes")),
+        "breaks":breaks,"elapsedSeconds":elapsed/1000,"activeSeconds":active/1000,"breakSeconds":break_ms/1000,
+        "breakCount":len(breaks),"estimatedDistanceKm":distance,"gpsFixCount":count(raw.get("gpsFixCount")),"gpsGapCount":count(raw.get("gpsGapCount"))}
+
+def tracked_fields(tracking):
+    from datetime import timedelta
+    try:
+        start=tracking_iso(tracking["startedAt"])-timedelta(minutes=tracking["startOffsetMinutes"])
+        end=tracking_iso(tracking["endedAt"])-timedelta(minutes=tracking["endOffsetMinutes"])
+    except OverflowError: raise Invalid("Invalid tracking local time.") from None
+    return {"date":start.date().isoformat(),"time":start.strftime("%H:%M"),"endDate":end.date().isoformat(),"endTime":end.strftime("%H:%M"),
+        "duration":max(1,(round(tracking["activeSeconds"]*1000)+30000)//60000),
+        "breakMinutes":(round(tracking["breakSeconds"]*1000)+30000)//60000}
+
 def validate_trips(value):
     if not isinstance(value,list) or len(value)>10000:
         raise Invalid("Expected up to 10,000 trip records.")
@@ -57,7 +110,16 @@ def validate_trips(value):
         if not isinstance(end_date,str) or not isinstance(end_time,str):
             raise Invalid("Invalid end date or time.")
         t["endDate"],t["endTime"]=end_date.strip(),end_time.strip()
-        if t["endDate"] or t["endTime"]:
+        t["tracking"]=validate_tracking(item.get("tracking"))
+        use_tracked=item.get("useTrackedTime",False)
+        if type(use_tracked) is not bool: raise Invalid("Invalid tracked time setting.")
+        t["useTrackedTime"]=use_tracked
+        if use_tracked:
+            if t["tracking"] is None: raise Invalid("Missing recorded tracking details.")
+            expected=tracked_fields(t["tracking"])
+            if any(t[k]!=v for k,v in expected.items()):
+                raise Invalid("Recorded timing differs from the entered trip fields.")
+        elif t["endDate"] or t["endTime"]:
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",t["endDate"]) or not re.fullmatch(r"\d{2}:\d{2}",t["endTime"]):
                 raise Invalid("Enter both valid end date and end time.")
             try:
@@ -71,8 +133,8 @@ def validate_trips(value):
         a,b=t["odometerStart"],t["odometerEnd"]
         if (a is None)!=(b is None) or (a is not None and (b<=a or abs(t["distance"]-(b-a))>.11)): raise Invalid("Invalid odometer readings.")
         c=t["continuousMinutes"]
-        if c is not None and (c>t["duration"] or (t["breakMinutes"]==0 and c!=t["duration"])): raise Invalid("Invalid continuous driving duration.")
-        if t["maxSpeed"] is not None and t["maxSpeed"]+.1<t["distance"]/(t["duration"]/60): raise Invalid("Maximum speed is below calculated average.")
+        if c is not None and (c>t["duration"] or (t["breakMinutes"]==0 and not (t["useTrackedTime"] and t["tracking"]["breakCount"]) and c!=t["duration"])): raise Invalid("Invalid continuous driving duration.")
+        if t["maxSpeed"] is not None and t["maxSpeed"]+.1<t["distance"]/((t["tracking"]["activeSeconds"]/60 if t["useTrackedTime"] else t["duration"])/60): raise Invalid("Maximum speed is below calculated average.")
         pin=item.get("startPincode", "")
         if not isinstance(pin,str) or (pin and not re.fullmatch(r"[1-9][0-9]{5}", pin)):
             raise Invalid("Enter a valid 6-digit Indian PIN code.")
@@ -91,6 +153,20 @@ def validate_trips(value):
             try: datetime.strptime(captured,"%Y-%m-%dT%H:%M:%S.%fZ")
             except ValueError: raise Invalid("Invalid GPS capture timestamp.") from None
             t.update(zip(keys,values))
+        end_pin=item.get("endPincode","")
+        if not isinstance(end_pin,str) or (end_pin and not re.fullmatch(r"[1-9][0-9]{5}",end_pin)):
+            raise Invalid("Enter a valid 6-digit destination PIN code.")
+        t["endPincode"]=end_pin
+        end_keys=("endLatitude","endLongitude","endAccuracy","endCapturedAt")
+        vals=[item.get(k) for k in end_keys]
+        if all(v is None for v in vals):
+            t.update(dict.fromkeys(end_keys))
+        else:
+            lat,lon,accuracy,captured=vals
+            validate_coords(lat,lon)
+            if type(accuracy) not in (int,float) or not 0<=accuracy<=20000000: raise Invalid("Invalid arrival GPS accuracy.")
+            tracking_iso(captured)
+            t.update(zip(end_keys,vals))
         t["sample"]=item.get("sample") is True
         result.append(t)
     return result

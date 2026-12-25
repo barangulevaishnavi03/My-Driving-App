@@ -19,6 +19,44 @@
       throw Error("End time must be at least one minute after start time.");
     return minutes;
   }
+  // Original GPS timing is retained separately from editable, minute-based legacy fields.
+  function isoMs(value) {
+    if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)||
+       !Number.isFinite(Date.parse(value))||new Date(value).toISOString()!==value)throw Error("Invalid tracking timestamp.");
+    return Date.parse(value);
+  }
+  function normalizeTracking(raw) {
+    if(raw===null||raw===undefined)return null;
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid tracking details.");
+    const start=isoMs(raw.startedAt),end=isoMs(raw.endedAt);
+    if(end<=start||end-start>14*86400000)throw Error("Invalid tracked journey duration.");
+    const offset=v=>{if(!Number.isInteger(v)||v < -840||v>840)throw Error("Invalid tracking time zone.");return v;};
+    if(!Array.isArray(raw.breaks)||raw.breaks.length>1000)throw Error("Invalid tracked breaks.");
+    let previous=start,breakMs=0;
+    const breaks=raw.breaks.map(b=>{
+      if(!b||typeof b!=="object"||Array.isArray(b))throw Error("Invalid break.");
+      const from=isoMs(b.from),to=isoMs(b.to);
+      if(from<previous||to<from||to>end)throw Error("Invalid break sequence.");
+      previous=to;breakMs+=to-from;return {from:b.from,to:b.to};
+    });
+    const activeMs=end-start-breakMs;
+    if(activeMs<=0||Math.max(1,Math.round(activeMs/60000))>10080||Math.round(breakMs/60000)>10080)
+      throw Error("Invalid tracked driving or break duration.");
+    const estimate=raw.estimatedDistanceKm;
+    if(typeof estimate!=="number"||!Number.isFinite(estimate)||estimate<0||estimate>100000)throw Error("Invalid GPS distance estimate.");
+    const count=v=>{if(!Number.isInteger(v)||v<0||v>1000000)throw Error("Invalid GPS counts.");return v;};
+    return {startedAt:raw.startedAt,endedAt:raw.endedAt,startOffsetMinutes:offset(raw.startOffsetMinutes),
+      endOffsetMinutes:offset(raw.endOffsetMinutes),breaks,elapsedSeconds:(end-start)/1000,
+      activeSeconds:activeMs/1000,breakSeconds:breakMs/1000,breakCount:breaks.length,
+      estimatedDistanceKm:estimate,gpsFixCount:count(raw.gpsFixCount),gpsGapCount:count(raw.gpsGapCount)};
+  }
+  function trackedFields(tracking) {
+    const wall=(iso,offset)=>new Date(isoMs(iso)-offset*60000).toISOString();
+    const start=wall(tracking.startedAt,tracking.startOffsetMinutes),end=wall(tracking.endedAt,tracking.endOffsetMinutes);
+    return {date:start.slice(0,10),time:start.slice(11,16),endDate:end.slice(0,10),endTime:end.slice(11,16),
+      duration:Math.max(1,Math.round(tracking.activeSeconds/60)),breakMinutes:Math.round(tracking.breakSeconds/60)};
+  }
+  function effectiveDrivingMinutes(t){return t.useTrackedTime&&t.tracking?t.tracking.activeSeconds/60:t.duration;}
   function normalize(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid trip record.");
     const t = {};
@@ -41,7 +79,17 @@
     t.endDate = String(raw.endDate ?? "").trim();
     t.endTime = String(raw.endTime ?? "").trim();
     t.breakMinutes ??= 0;
-    if (t.endDate || t.endTime) {
+    t.tracking=normalizeTracking(raw.tracking);
+    if(raw.useTrackedTime!==undefined&&typeof raw.useTrackedTime!=="boolean")throw Error("Invalid tracked time setting.");
+    t.useTrackedTime=raw.useTrackedTime===true;
+    if(t.useTrackedTime){
+      if(!t.tracking)throw Error("Missing recorded tracking details.");
+      const expected=trackedFields(t.tracking);
+      for(const k of ["date","time","endDate","endTime","breakMinutes"])
+        if(t[k]!==expected[k])throw Error("Recorded timing differs from the trip fields. Turn off recorded timing to make manual corrections.");
+      if(t.duration!==null&&t.duration!==expected.duration)throw Error("Driving time differs from tracked time.");
+      t.duration=expected.duration;
+    }else if (t.endDate || t.endTime) {
       const elapsed = tripElapsedMinutes(t.date, t.time, t.endDate, t.endTime);
       const duration = elapsed - t.breakMinutes;
       if (!Number.isInteger(duration) || duration < 1 || duration > 10080)
@@ -54,8 +102,8 @@
     if ((t.odometerStart===null)!==(t.odometerEnd===null)) throw Error("Enter both odometer readings or leave both blank.");
     if (t.odometerStart!==null && (t.odometerEnd<=t.odometerStart || Math.abs(t.distance-(t.odometerEnd-t.odometerStart))>.11)) throw Error("Distance must match the increasing odometer readings.");
     if (t.continuousMinutes!==null && t.continuousMinutes>t.duration) throw Error("Longest continuous drive cannot exceed total driving time.");
-    if (t.breakMinutes===0 && t.continuousMinutes!==null && t.continuousMinutes!==t.duration) throw Error("With no recorded breaks, continuous and total driving time must match.");
-    if (t.maxSpeed!==null && t.maxSpeed+0.1<t.distance/(t.duration/60)) throw Error("Maximum speed cannot be below calculated average speed.");
+    if (t.breakMinutes===0 && !(t.useTrackedTime&&t.tracking.breakCount) && t.continuousMinutes!==null && t.continuousMinutes!==t.duration) throw Error("With no recorded breaks, continuous and total driving time must match.");
+    if (t.maxSpeed!==null && t.maxSpeed+0.1<t.distance/(effectiveDrivingMinutes(t)/60)) throw Error("Maximum speed cannot be below calculated average speed.");
     const pin=String(raw.startPincode??"").trim();
     if(pin&&!/^[1-9][0-9]{5}$/.test(pin))throw Error("Enter a valid 6-digit Indian PIN code.");
     t.startPincode=pin;
@@ -75,6 +123,19 @@
       gpsFields.slice(0,3).forEach((k,i)=>t[k]=nums[i]);
       t.startCapturedAt=captured;
     }
+    const endPin=String(raw.endPincode??"").trim();
+    if(endPin&&!/^[1-9][0-9]{5}$/.test(endPin))throw Error("Enter a valid 6-digit destination PIN code.");
+    t.endPincode=endPin;
+    const endFields=["endLatitude","endLongitude","endAccuracy","endCapturedAt"];
+    const endAbsent=endFields.map(k=>raw[k]===undefined||raw[k]===null||raw[k]==="");
+    if(endAbsent.every(Boolean))endFields.forEach(k=>t[k]=null);
+    else{
+      if(endAbsent.some(Boolean))throw Error("Incomplete arrival GPS capture.");
+      const vals=endFields.slice(0,3).map(k=>typeof raw[k]==="number"||(typeof raw[k]==="string"&&raw[k].trim())?Number(raw[k]):NaN);
+      if(!vals.every(Number.isFinite)||Math.abs(vals[0])>90||Math.abs(vals[1])>180||vals[2]<0||vals[2]>20000000)throw Error("Invalid arrival GPS capture.");
+      isoMs(raw.endCapturedAt);
+      endFields.slice(0,3).forEach((k,i)=>t[k]=vals[i]);t.endCapturedAt=raw.endCapturedAt;
+    }
     t.sample=raw.sample===true;
     return t;
   }
@@ -89,7 +150,7 @@
     const distance=sum(trips,t=>t.distance), duration=sum(trips,t=>t.duration), fuelTrips=trips.filter(t=>t.fuel!==null), fuel=sum(fuelTrips,t=>t.fuel);
     const fuelCost=sum(trips,t=>t.fuelCost??0), otherCost=sum(trips,t=>t.otherCost??0);
     const costs=trips.filter(t=>t.fuelCost!==null||t.otherCost!==null);
-    return {count:trips.length,distance,duration,breakMinutes:sum(trips,t=>t.breakMinutes),fuelEfficiency:fuel>0?sum(fuelTrips,t=>t.distance)/fuel:null,fuelCount:fuelTrips.length,averageSpeed:duration?distance/(duration/60):null,cost:fuelCost+otherCost,costCount:costs.length,fuelCost,otherCost,sampleCount:trips.filter(t=>t.sample).length};
+    return {count:trips.length,distance,duration,breakMinutes:sum(trips,t=>t.breakMinutes),fuelEfficiency:fuel>0?sum(fuelTrips,t=>t.distance)/fuel:null,fuelCount:fuelTrips.length,averageSpeed:duration?distance/(sum(trips,effectiveDrivingMinutes)/60):null,cost:fuelCost+otherCost,costCount:costs.length,fuelCost,otherCost,sampleCount:trips.filter(t=>t.sample).length};
   }
   function group(trips,key){
     const out=new Map();
@@ -122,6 +183,6 @@
     if(m.sampleCount)facts.unshift({title:"Sample data included",detail:m.sampleCount+" sample trip(s) are included in these calculations."});
     return facts;
   }
-  const api={normalize,localDate,tripElapsedMinutes,filterPeriod,summarize,group,routeGroups,daily,timeOfDay,insights};
+  const api={normalize,localDate,tripElapsedMinutes,normalizeTracking,trackedFields,effectiveDrivingMinutes,filterPeriod,summarize,group,routeGroups,daily,timeOfDay,insights};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveAnalytics=api;
 })(typeof window!=="undefined"?window:globalThis);

@@ -7,9 +7,10 @@
 <title>My Driving App</title>
 <link rel="icon" type="image/png" href="logo.png">
 <link rel="stylesheet" href="style.css">
-<script defer src="analytics.js"></script>
+<script defer src="analytics.js?v=livegps1"></script>
 <script defer src="gps.js"></script>
-<script defer src="app.js"></script>
+<script defer src="trip-tracker.js?v=livegps1"></script>
+<script defer src="app.js?v=livegps1"></script>
 </head>
 <body>
 <div class="shell">
@@ -32,13 +33,30 @@
         <div class="panel-header">
           <div><h2>Current trip</h2><p id="dashboard-trip-status" role="status" aria-live="polite">Ready to start.</p></div>
         </div>
+        <div class="metrics" style="margin:12px 0">
+          <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>
+          <div class="metric"><div class="label">GPS DISTANCE</div><div class="value" id="live-distance">—</div><div class="detail">Estimated travelled route</div></div>
+          <div class="metric"><div class="label">AVERAGE SPEED</div><div class="value" id="live-average">—</div><div class="detail">GPS distance / active time</div></div>
+          <div class="metric"><div class="label">BREAK TIME</div><div class="value" id="live-break-time">00:00:00</div><div class="detail" id="live-break-count">0 breaks</div></div>
+          <div class="metric"><div class="label">TOTAL JOURNEY TIME</div><div class="value" id="live-total-time">00:00:00</div><div class="detail">Includes breaks</div></div>
+        </div>
         <div class="button-row">
           <button type="button" class="primary" id="start-trip-time" disabled>Start Trip</button>
-          <button type="button" class="secondary" id="end-trip-time" disabled>End Trip</button>
+          <button type="button" class="secondary" id="pause-trip-time" disabled>Pause Trip</button>
+          <button type="button" class="secondary" id="resume-trip-time" disabled>Resume Trip</button>
+          <button type="button" class="primary" style="background:#a83e38;border-color:#a83e38" id="end-trip-time" disabled>Stop Trip</button>
           <button type="button" class="secondary" id="discard-trip-time" hidden>Discard trip</button>
         </div>
-        <p class="hint" id="dashboard-trip-gps" role="status">Start Trip captures the time and attempts one GPS/PIN lookup. Use only while parked.</p>
-        <p class="hint">Keep the application open until saving. In-progress trips are not yet stored in Databricks.</p>
+        <p class="hint" id="dashboard-trip-gps" role="status">Start Trip requests device location permission. Operate only while safely parked.</p>
+        <p class="hint" id="dashboard-trip-quality"></p>
+        <div style="margin-top:18px">
+          <h2>Live location</h2>
+          <p class="hint" id="live-location-detail">No GPS fix yet.</p>
+          <canvas id="live-route-canvas" width="720" height="270" style="width:100%;height:auto;border:1px solid #d9e4e6;border-radius:12px;margin:8px 0" aria-label="Estimated live GPS route trace">Live route trace requires a canvas-capable browser.</canvas>
+          <p class="hint">Green line: recorded GPS trace · Blue dot: latest position. Not a street map.</p>
+          <a id="live-map-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>Open position in Google Maps</a>
+        </div>
+        <p class="hint" style="margin-top:12px">Keep the app open and the screen active. GPS distance is an estimate; missing fixes are not bridged. Only completed trips are saved to Databricks.</p>
       </article>
       <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
       <div class="section-header"><h2>Trip summary</h2><label class="inline">Period <select id="period"><option value="all">All time</option><option value="30">Last 30 days</option><option value="7">Last 7 days</option><option value="month">This month</option></select></label></div>
@@ -85,6 +103,7 @@
   <div class="form-content">
     <fieldset><legend>Journey</legend><div class="form-grid">
       <p class="full hint" id="trip-timing-status" role="status">Enter start and end date/time to calculate driving time.</p>
+      <label id="tracking-time-choice" class="full" hidden style="display:flex;flex-direction:row;align-items:center;gap:8px"><input id="use-tracked-time" type="checkbox" style="width:auto" checked> Use recorded GPS trip timing (uncheck to correct dates, times or breaks manually)</label>
       <label>Start date *<input name="date" type="date" required></label>
       <label>Start time *<input name="time" type="time" required></label>
       <label>End date<input name="endDate" type="date"></label>
@@ -149,6 +168,13 @@
       <p class="hint" id="gps-draft-status">Unsaved start location is retained for this browser session only. No destination GPS is collected.</p>
       <input type="hidden" name="startLatitude"><input type="hidden" name="startLongitude">
       <input type="hidden" name="startAccuracy"><input type="hidden" name="startCapturedAt">
+    </fieldset>
+    <fieldset id="arrival-gps"><legend>Arrival location (optional)</legend>
+      <p class="hint" id="arrival-gps-status">Arrival GPS is captured when Stop Trip is pressed.</p>
+      <label>Destination PIN code<input name="endPincode" id="end-pincode" type="text" inputmode="numeric" pattern="[1-9][0-9]{5}" maxlength="6" placeholder="6-digit PIN, editable"></label>
+      <div class="button-row"><button type="button" class="secondary" id="clear-arrival-gps">Clear arrival GPS</button></div>
+      <input type="hidden" name="endLatitude"><input type="hidden" name="endLongitude">
+      <input type="hidden" name="endAccuracy"><input type="hidden" name="endCapturedAt">
     </fieldset>
     <fieldset><legend>Distance & time</legend><div class="form-grid">
       <label>Start odometer (km)<input name="odometerStart" type="number" min="0" max="10000000" step="0.1"></label>

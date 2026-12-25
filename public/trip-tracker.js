@@ -3,7 +3,9 @@
 (function(root){
 "use strict";
 const GAP_MS=30000, FRESH_MS=15000, GOOD_ACCURACY=50, START_WINDOW=20000,
-      MAX_TRACE_POINTS=2500, MAX_SPEED_KMH=250;
+      MAX_TRACE_POINTS=2500, MAX_SPEED_KMH=250,
+      SPEED_FRESH_MS=12000, SPEED_PAIR_MIN_MS=2000, SPEED_PAIR_MAX_MS=15000,
+      SPEED_ESTIMATE_ACCURACY=25;
 const rad=n=>n*Math.PI/180;
 function kmBetween(a,b){
   const dLat=rad(b.lat-a.lat),dLon=rad(b.lon-a.lon);
@@ -15,7 +17,11 @@ function readPosition(position, now){
   if(!c||![c.latitude,c.longitude,c.accuracy,t].every(Number.isFinite)||
     Math.abs(c.latitude)>90||Math.abs(c.longitude)>180||c.accuracy<0||c.accuracy>20000000||
     now-t>FRESH_MS||t-now>5000)return null;
-  return {lat:c.latitude,lon:c.longitude,accuracy:c.accuracy,t};
+  // GeolocationCoordinates.speed is metres per second, and may be null.
+  const nativeKmh=typeof c.speed==="number"&&Number.isFinite(c.speed)&&c.speed>=0
+    ?c.speed*3.6:null;
+  return {lat:c.latitude,lon:c.longitude,accuracy:c.accuracy,t,
+    nativeKmh:nativeKmh!==null&&nativeKmh<=MAX_SPEED_KMH?nativeKmh:null};
 }
 function endpoint(p,prefix){
   if(!p)return {};
@@ -32,6 +38,7 @@ class TripTracker{
     this.phase="ready";this.start=null;this.end=null;this.pauseAt=null;this.breaks=[];this.watchId=null;
     this.run=0;this.anchor=null;this.lastGoodAt=null;this.live=null;this.startPoint=null;this.endPoint=null;
     this.startPin="";this.endPin="";this.distanceKm=0;this.fixes=0;this.gaps=0;this.trace=[];this.traceCount=0;
+    this.speedAnchor=null;this.liveSpeed=null;this.speedDetail="Waiting for GPS";
     this.message="Ready to start.";this.disposed=false;this.endTimer=null;this.startDeadline=null;this.phaseStarted=0;
   }
   changed(){if(!this.disposed)this.onChange(this);}
@@ -68,10 +75,68 @@ class TripTracker{
     }catch(_){this.message="GPS unavailable. Timing continues; enter distance manually.";this.changed();}
   }
   clearWatch(){
+    this.resetSpeed();
     this.run++;
     if(this.watchId!==null){try{this.geo?.clearWatch(this.watchId);}catch(_){}this.watchId=null;}
   }
-  newSegment(){this.anchor=null;this.lastGoodAt=null;}
+  resetSpeed(){
+    this.speedAnchor=null;
+    this.liveSpeed=null;
+    this.speedDetail="Waiting for GPS";
+  }
+  newSegment(){this.anchor=null;this.lastGoodAt=null;this.resetSpeed();}
+  updateSpeed(p){
+    // Native speed is preferred. Never turn null, bad or stale GPS into 0 km/h.
+    if(p.accuracy>GOOD_ACCURACY){
+      this.resetSpeed();this.speedDetail="Low GPS accuracy";return;
+    }
+    if(p.nativeKmh!==null){
+      this.liveSpeed={kmh:p.nativeKmh,t:p.t,source:"Device GPS"};
+      this.speedDetail="Device GPS";
+      this.speedAnchor=p.accuracy<=SPEED_ESTIMATE_ACCURACY?p:null;
+      return;
+    }
+    // Fallback: estimate speed only from sufficiently accurate, fresh fix pairs.
+    // Uncertain movement is left unavailable rather than reported as stationary.
+    if(p.accuracy>SPEED_ESTIMATE_ACCURACY){
+      this.resetSpeed();this.speedDetail="Need more accurate GPS";return;
+    }
+    const previous=this.speedAnchor;
+    if(!previous||p.t-previous.t>SPEED_PAIR_MAX_MS||p.t<=previous.t){
+      this.speedAnchor=p;this.liveSpeed=null;
+      this.speedDetail="Waiting for another GPS fix";return;
+    }
+    const dt=p.t-previous.t;
+    if(dt<SPEED_PAIR_MIN_MS){
+      // Keep a still-fresh estimate between fast fixes, without renewing
+      // its timestamp. Never reuse an older native-speed reading as a new fix.
+      if(this.liveSpeed?.source!=="Estimated from GPS movement"){
+        this.liveSpeed=null;this.speedDetail="Waiting for another GPS fix";
+      }
+      return;
+    }
+    const km=kmBetween(previous,p);
+    this.speedAnchor=p;
+    if(km*1000<=Math.max(5,previous.accuracy+p.accuracy)){
+      this.liveSpeed=null;this.speedDetail="Movement below GPS accuracy";return;
+    }
+    const kmh=km*3600000/dt;
+    if(!Number.isFinite(kmh)||kmh>MAX_SPEED_KMH){
+      this.liveSpeed=null;this.speedDetail="Unreliable GPS movement";return;
+    }
+    this.liveSpeed={kmh,t:p.t,source:"Estimated from GPS movement"};
+    this.speedDetail=this.liveSpeed.source;
+  }
+  speedReading(now=this.now()){
+    if(this.phase==="paused")return {value:null,detail:"Tracking paused"};
+    if(this.phase==="stopping"||this.phase==="finished")return {value:null,detail:"Trip stopped"};
+    if(this.phase!=="running"||this.disposed)return {value:null,detail:"Start trip to track speed"};
+    if(this.liveSpeed&&now-this.liveSpeed.t<=SPEED_FRESH_MS&&now-this.liveSpeed.t>=-5000){
+      return {value:this.liveSpeed.kmh,detail:this.liveSpeed.source};
+    }
+    if(this.live&&now-this.live.t>SPEED_FRESH_MS)return {value:null,detail:"GPS speed unavailable or stale"};
+    return {value:null,detail:this.speedDetail};
+  }
   markGap(){
     if(this.anchor||this.lastGoodAt!==null)this.gaps++;
     this.newSegment();
@@ -110,6 +175,7 @@ class TripTracker{
       this.startPoint=p;void this.pinFor(p,"start");
     }
     this.acceptDistance(p);
+    this.updateSpeed(p);
     this.message=p.accuracy>GOOD_ACCURACY?
       "Low GPS accuracy; this fix is not counted toward distance.":
       this.startPoint?"Departure GPS captured. Live location updating.":
@@ -212,7 +278,35 @@ class TripTracker{
     this.disposed=true;this.clearWatch();if(this.cancelEnd)this.cancelEnd();
   }
 }
+// The existing dashboard calls drawTrace on every render (including its
+// one-second clock refresh). Mount the speed card beside Average Speed once,
+// and refresh it through that hook without replacing the user's HTML/app.js.
+function renderLiveSpeed(tracker){
+  const doc=root.document;
+  if(!doc)return;
+  let value=doc.getElementById("live-speed-value");
+  let detail=doc.getElementById("live-speed-detail");
+  if(!value||!detail){
+    const average=doc.getElementById("live-average")?.closest(".metric");
+    if(!average||doc.getElementById("live-speed-card"))return;
+    const card=doc.createElement("div");
+    card.className="metric";card.id="live-speed-card";
+    const label=doc.createElement("div");
+    label.className="label";label.textContent="LIVE SPEED";
+    value=doc.createElement("div");
+    value.className="value";value.id="live-speed-value";
+    detail=doc.createElement("div");
+    detail.className="detail";detail.id="live-speed-detail";
+    card.append(label,value,detail);
+    average.insertAdjacentElement("afterend",card);
+  }
+  const reading=tracker?.speedReading()||{value:null,detail:"Start trip to track speed"};
+  const speed=reading.value===null?"—":Math.round(reading.value)+" km/h";
+  if(value.textContent!==speed)value.textContent=speed;
+  if(detail.textContent!==reading.detail)detail.textContent=reading.detail;
+}
 function drawTrace(canvas,tracker){
+  renderLiveSpeed(tracker);
   if(!canvas)return;const c=canvas.getContext("2d");if(!c)return;
   const w=canvas.width,h=canvas.height;c.clearRect(0,0,w,h);c.fillStyle="#eef4f5";c.fillRect(0,0,w,h);
   c.strokeStyle="#d9e4e6";c.lineWidth=1;
@@ -235,6 +329,6 @@ function drawTrace(canvas,tracker){
   if(pts.length)dot(pts[0],"#087e79");if(live)dot(live,"#2563eb");
   c.fillStyle="#536c76";c.font="12px system-ui";c.textAlign="left";c.fillText("N ↑",12,18);
 }
-const api={TripTracker,kmBetween,endpoint,formatDuration,drawTrace};
+const api={TripTracker,kmBetween,endpoint,formatDuration,drawTrace,renderLiveSpeed};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveTripTracker=api;
 })(typeof window!=="undefined"?window:globalThis);

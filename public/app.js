@@ -62,6 +62,7 @@ function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".vie
 const form=$("trip-form"),dialog=$("trip-dialog");
 function openTrip(trip){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
 syncDestinationChoice();
+syncVehicleChoice();
 window.DriveGPS.open(trip);dialog.showModal();}
 function closeTrip(){if(!busy)dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
@@ -95,6 +96,35 @@ $("disconnect-server").onclick=()=>{
   connected=false;token="";revision=0;trips=[];$("server-token").value="";
   window.DriveGPS.clearDraft();render();notice("Disconnected from Databricks.");
 };
+const vehicleChoice = document.getElementById("vehicle-choice");
+const customVehicle = document.getElementById("custom-vehicle");
+
+vehicleChoice.addEventListener("change", function () {
+    const isOther = this.value === "__other__";
+
+    customVehicle.hidden = !isOther;
+    customVehicle.required = isOther;
+    customVehicle.value = isOther ? "" : this.value;
+
+    if (isOther) customVehicle.focus();
+});
+
+function syncVehicleChoice() {
+    const saved = customVehicle.value;
+
+    const predefined = [...vehicleChoice.options].some(
+        option => option.value === saved &&
+                  saved !== "" &&
+                  saved !== "__other__"
+    );
+
+    vehicleChoice.value = predefined
+        ? saved
+        : saved ? "__other__" : "";
+
+    customVehicle.hidden = vehicleChoice.value !== "__other__";
+    customVehicle.required = vehicleChoice.value === "__other__";
+}
 const originChoice = document.getElementById("origin-choice");
 const customOrigin = document.getElementById("custom-origin");
 

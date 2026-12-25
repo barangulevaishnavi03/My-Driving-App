@@ -76,8 +76,10 @@ class LiveRoutes{
   }
   prepareStart(){
     const typed=this.hasUI()?$("route-name-input").value.trim():"";
-    if(this.working||typed&&(!this.config||this.config.routeName!==typed)){
-      this.configMessage=this.working?"Wait for route setup to finish.":"Load the route name first, or clear it for GPS-only recording.";
+    if(!typed||this.working||!this.config||this.config.routeName!==typed){
+      this.configMessage = !typed
+  ? "Route name is mandatory."
+  : "Please load the route alarms before starting.";
       this.renderControls();return false;
     }
     return true;

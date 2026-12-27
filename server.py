@@ -310,7 +310,15 @@ class Handler(SimpleHTTPRequestHandler):
             elif route=="/api/pincode" and method=="POST":
                 data=self.read_body()
                 self.json_response(200,lookup_pincode(data.get("latitude"),data.get("longitude")))
-            elif route in ("/api/live-route","/api/route-alarms","/api/route-alarms/disable","/api/live-route/events"):
+            elif route=="/api/active-trip":
+                import active_trips
+                from live_routes import RouteError
+                try:
+                    result=active_trips.handle(method,self.path,self.read_body,connect_databricks,journal_table())
+                except RouteError as exc:
+                    raise Invalid(str(exc)) from None
+                self.json_response(200,result)
+            elif route in ("/api/live-route","/api/route-alarms","/api/route-alarms/disable","/api/live-route/events","/api/live-route/capture-status"):
                 import live_routes
                 try:
                     result=live_routes.handle(method,self.path,self.read_body,connect_databricks,journal_table())

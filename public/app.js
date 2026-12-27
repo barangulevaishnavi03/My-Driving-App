@@ -99,6 +99,8 @@ async function recoverTrip(endNow){
   if(!cp||!connected||busy||!Recovery.ready||!Recovery.locked)return;
   busy=true;render();
   try{
+    const needsSound=!endNow&&cp.phase!=="finished";
+    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
     const config=await request("live-route?route="+encodeURIComponent(cp.route),"GET");
     const latest=await request("active-trip?deviceId="+encodeURIComponent(Recovery.device),"GET");
     if(latest?.checkpoint?.tripId===cp.tripId&&latest.checkpoint.phase!=="retired"){
@@ -107,6 +109,7 @@ async function recoverTrip(endNow){
     }else if(latest?.checkpoint?.phase==="retired"&&latest.checkpoint.tripId===cp.tripId){
       throw Error("This trip was already closed. Reconnect before continuing.");
     }
+    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
     if(Recovery.pending?.tripId!==cp.tripId||!Recovery.locked)throw Error("Trip checkpoint changed. Reconnect first.");
     const d=trackerFor(cp.tripId);d.restore(cp);
     LiveRoutes.applyConfig(config);LiveRoutes.renderDefinitions();
@@ -172,17 +175,32 @@ function renderDashboardTripTiming(){
   if(d)Recovery.capture(d,LiveRoutes.session?.route);
   renderRecovery();
 }
-$("start-trip-time").addEventListener("click",()=>{
+$("start-trip-time").addEventListener("click",async()=>{
   if(!connected||busy||dashboardTrip||!Recovery.canStart())return;
   if(!LiveRoutes.prepareStart())return;
-  window.DriveGPS.clearDraft();
-  dashboardTrip=trackerFor(id());
-  Recovery.attach();
-  LiveRoutes.start(dashboardTrip);
-  dashboardTrip.begin();
+  busy=true;render();
+  try{
+    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(!connected||dashboardTrip||!Recovery.canStart())return;
+    window.DriveGPS.clearDraft();
+    dashboardTrip=trackerFor(id());
+    Recovery.attach();
+    LiveRoutes.start(dashboardTrip);
+    dashboardTrip.begin();
+  }catch(e){notice(e.message,true);}
+  finally{busy=false;render();}
 });
 $("pause-trip-time").addEventListener("click",()=>{if(!busy)dashboardTrip?.pause();});
-$("resume-trip-time").addEventListener("click",()=>{if(!busy)dashboardTrip?.resume();});
+$("resume-trip-time").addEventListener("click",async()=>{
+  const d=dashboardTrip;
+  if(busy||!d||d.phase!=="paused")return;
+  busy=true;render();
+  try{
+    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(dashboardTrip===d&&d.phase==="paused"&&Recovery.locked)d.resume();
+  }catch(e){notice(e.message,true);}
+  finally{busy=false;render();}
+});
 $("end-trip-time").addEventListener("click",async()=>{
   if(busy||!dashboardTrip)return;
   const d=dashboardTrip;

@@ -1,5 +1,5 @@
-/* Short synthesized speech-free alert pulses (not music).
-   Playback only after a user gesture; background delivery is not promised. */
+/* Required, short notification pulses; no in-app mute. The device's actual
+   audio availability and media volume remain under OS/browser control. */
 (function(root){
 "use strict";
 class AlarmSound {
@@ -7,42 +7,46 @@ class AlarmSound {
     const Audio=root.AudioContext||root.webkitAudioContext;
     if(!Audio)throw Error("Audio is unavailable on this browser.");
     return new Audio();
-  }}={}){
-    this.createContext=createContext;this.context=null;this.enabled=false;this.unlocking=false;
-    this.scheduled=[];this.generation=0;this.message="Sound off. Enable and test while parked.";
+  },timeoutMs=3000}={}){
+    this.createContext=createContext;this.timeoutMs=timeoutMs;this.context=null;this.initializing=null;
+    this.scheduled=[];this.generation=0;this.pendingUrgent=false;
+    this.message="Alarm sound is required and starts automatically with Start/Resume Trip.";
   }
-  get ready(){return this.enabled&&this.context?.state==="running";}
-  async enable(){
-    if(this.unlocking)return false;
-    this.unlocking=true;const generation=++this.generation;
+  get ready(){return this.context?.state==="running";}
+  get unlocking(){return !!this.initializing;}
+  enable(){
+    if(this.ready){this.message="Alarm sound ready · required for trips.";return Promise.resolve(true);}
+    if(this.initializing)return this.initializing;
+    let ctx;
     try{
       if(!this.context||this.context.state==="closed")this.context=this.createContext();
-      // resume() is called synchronously from the actual button click handler.
-      if(this.context.state!=="running")await this.context.resume();
-      if(generation!==this.generation)return false;
-      this.enabled=this.context.state==="running";
-      this.message=this.enabled?"Alarm sound enabled.":"Audio blocked. Tap Enable sound again.";
-      return this.enabled;
-    }catch(_){this.enabled=false;this.message="Could not enable sound. Check your browser and device volume.";return false;}
-    finally{this.unlocking=false;}
+      ctx=this.context;
+    }catch(_){this.message="Alarm audio is unavailable on this device.";return Promise.resolve(false);}
+    // Request audio unlock synchronously inside the Start/Resume/Test click.
+    // Time-bound the attempt, so autoplay blocking cannot stall the UI.
+    let attempt;
+    try{attempt=Promise.resolve(ctx.resume());}
+    catch(_){this.message="Audio could not initialize. Test sound and retry while parked.";return Promise.resolve(false);}
+    let timer;
+    this.message="Initializing required alarm sound…";
+    this.initializing=Promise.race([attempt,new Promise(resolve=>{timer=root.setTimeout(resolve,this.timeoutMs);})])
+      .then(()=>this.ready,()=>false)
+      .then(ok=>{
+        this.message=ok?"Alarm sound ready · required for trips.":"Audio unavailable. Check device audio and tap Test sound or retry while parked.";
+        return ok;
+      }).finally(()=>{if(timer!==undefined)root.clearTimeout(timer);this.initializing=null;});
+    return this.initializing;
   }
   stop(){
-    this.generation++;
-    for(const item of this.scheduled){try{item.stop();}catch(_){}}
+    this.generation++;this.pendingUrgent=false;
+    for(const osc of this.scheduled){try{osc.stop();}catch(_){}}
     this.scheduled=[];
   }
-  mute(){
-    this.stop();this.enabled=false;this.message="Alarm sound muted; GPS alarms and logs remain active.";
-  }
   pulse(urgent=false){
-    if(!this.ready){
-      if(this.enabled){this.enabled=false;this.message="Audio paused by the device. Enable sound again while parked.";}
-      return false;
-    }
+    if(!this.ready){this.message="Audio interrupted. Keep GPS tracking; test sound while safely parked.";return false;}
     this.stop();
     try{
       const ctx=this.context,start=ctx.currentTime+0.025;
-      // Distinct short alert patterns: two soft pulses (5 km), three quicker pulses (1 km).
       const durations=urgent?[0.14,0.14,0.20]:[0.22,0.22];
       let offset=0;
       for(const duration of durations){
@@ -59,10 +63,24 @@ class AlarmSound {
         offset+=duration+0.10;
       }
       return true;
-    }catch(_){this.stop();this.enabled=false;this.message="Sound could not play. Enable and test sound again.";return false;}
+    }catch(_){this.stop();this.message="Alarm audio could not play. Test sound while safely parked.";return false;}
   }
-  async test(){if(!this.ready&&!await this.enable())return false;return this.pulse(true);}
-  notify(hits){if(!hits?.length)return false;return this.pulse(hits.some(h=>h.alarm.radiusKm===1));}
+  async test(){if(!await this.enable())return false;return this.pulse(true);}
+  notify(hits){
+    if(!hits?.length)return Promise.resolve(false);
+    const urgent=hits.some(h=>h.alarm.radiusKm===1);
+    if(this.ready)return Promise.resolve(this.pulse(urgent));
+    // Previously unlocked audio may resume without another gesture. Combine
+    // simultaneous pending alerts; never replay after the trip is paused/stopped.
+    this.pendingUrgent=this.pendingUrgent||urgent;
+    const generation=this.generation;
+    return this.enable().then(ok=>{
+      if(generation!==this.generation)return false;
+      const priority=this.pendingUrgent;this.pendingUrgent=false;
+      if(!ok)return false;
+      return this.pulse(priority);
+    });
+  }
 }
 const api={AlarmSound};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveAlarmSound=api;

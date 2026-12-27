@@ -50,7 +50,7 @@ function node(tag,content,className){
 class LiveRoutes{
   constructor({request,now=()=>Date.now(),timer=true,sound=null}){
     this.sound=sound||(root.DriveAlarmSound?new root.DriveAlarmSound.AlarmSound():null);
-    this.lastAlert=null;this.drafts=[];this.draftRouteKey=null;this.draftRouteName="";
+    this.lastAlert=null;this.lastTrackerPhase=null;
     this.request=request;this.now=now;this.connected=false;this.busy=false;this.working=false;
     this.config=null;this.session=null;this.tracker=null;this.queue=[];this.logs=[];this.sending=false;
     this.alarmRevision=0;this.refreshingAlarms=false;this.nextAlarmRefresh=0;
@@ -62,14 +62,10 @@ class LiveRoutes{
       });
       $("route-load").addEventListener("click",()=>void this.loadRoute());
       $("route-add-alarm").addEventListener("click",()=>void this.addAlarm());
-      $("route-queue-alarm").addEventListener("click",()=>this.queueAlarm());
-      $("route-save-alarms").addEventListener("click",()=>void this.saveQueuedAlarms());
-      $("route-clear-drafts").addEventListener("click",()=>this.clearDrafts());
-      $("route-sound-toggle").addEventListener("click",()=>void this.toggleSound());
       $("route-sound-test").addEventListener("click",()=>void this.testSound());
-      this.renderDrafts();this.renderSound();
+      this.renderSound();
       $("route-retry").addEventListener("click",()=>{this.retryAt=0;void this.flush();});
-      root.addEventListener("beforeunload",e=>{if(this.queue.length||this.drafts.length){e.preventDefault();e.returnValue="";}});
+      root.addEventListener("beforeunload",e=>{if(this.queue.length){e.preventDefault();e.returnValue="";}});
     }
     if(timer)root.setInterval(()=>{void this.flush();},3000);
   }
@@ -83,10 +79,9 @@ class LiveRoutes{
       this.renderDefinitions();this.renderLogs();
     }
     if(tracker&&this.session?.id===tracker.id){this.observe(tracker);this.captureTick(tracker);}
-    if(previousTracker!==tracker){
-      this.renderLogs();
-      if(!tracker)this.sound?.stop();
-    }
+    if(previousTracker!==tracker)this.renderLogs();
+    if(this.lastTrackerPhase==="running"&&tracker?.phase!=="running")this.sound?.stop();
+    this.lastTrackerPhase=tracker?.phase||null;
     this.renderControls();this.renderStatus();
     if(connected&&!wasConnected){this.retryAt=0;this.nextAlarmRefresh=0;void this.flush();}
     if(this.activeAlarmSession()&&this.now()>=this.nextAlarmRefresh)void this.refreshActiveAlarms();
@@ -99,16 +94,9 @@ class LiveRoutes{
     $("route-name-input").disabled=!canEdit;
     $("route-load").disabled=active?(!this.connected||this.busy||this.working||this.refreshingAlarms):(!canEdit||!$("route-name-input").value.trim());
     text($("route-load"),active?"Refresh route alarms":"Load route alarms");
-    for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon","route-alarm-radius","route-add-alarm","route-queue-alarm"])
+    for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon","route-alarm-radius","route-add-alarm"])
       $(id).disabled=!canManage;
     for(const b of $("route-alarms-list").querySelectorAll("button"))b.disabled=!canManage;
-    const matching=!this.drafts.length||this.draftRouteKey===this.config?.routeKey;
-    $("route-save-alarms").disabled=!canManage||!this.drafts.length||!matching;
-    $("route-queue-alarm").disabled=!canManage||!matching||this.drafts.length>=20;
-    $("route-clear-drafts").disabled=this.working||!this.drafts.length;
-    for(const b of $("route-alarm-drafts-list").querySelectorAll("button"))b.disabled=this.working;
-    text($("route-alarm-drafts-status"),this.drafts.length?
-      this.drafts.length+" queued location(s) for "+this.draftRouteName+" · "+alarmRows(this.drafts).length+" alert threshold(s)"+(matching?" · not yet saved.":" · select the original route to save, or clear the list."):"No locations queued.");
     this.renderSound();
     $("route-retry").disabled=!this.connected||!this.queue.length||this.sending;
     text($("route-config-status"),locked&&this.session?
@@ -166,8 +154,8 @@ class LiveRoutes{
     if(newAlerts.length){
       for(const h of newAlerts)s.alerted.add(h.alarm.id);
       this.lastAlert={tripId:s.id,capturedAtMs:p.t,hits:newAlerts};
-      // Play locally before the database request. Failure or mute never prevents GPS/DB logging.
-      try{this.sound?.notify(newAlerts);}catch(_){}
+      // Play locally before the database request. Audio playback failure never prevents GPS/DB logging.
+      try{void Promise.resolve(this.sound?.notify(newAlerts)).finally(()=>this.renderSound()).catch(()=>{});}catch(_){}
       this.renderSound();
     }
     if(!sample&&!hits.length)return;
@@ -420,11 +408,9 @@ class LiveRoutes{
   }
   renderSound(){
     if(!this.hasUI())return;
-    const enabled=!!this.sound?.ready;
-    text($("route-sound-toggle"),enabled?"Mute alarm sound":"Enable alarm sound");
-    $("route-sound-toggle").disabled=!this.sound||!!this.sound.unlocking;
     $("route-sound-test").disabled=!this.sound||!!this.sound.unlocking;
-    text($("route-sound-status"),this.sound?.enabled&&!enabled?"Audio is suspended. Enable sound again while safely parked.":(this.sound?.message||"Alarm sound unavailable on this device."));
+    const interrupted=this.tracker?.phase==="running"&&!this.sound?.ready&&!this.sound?.unlocking;
+    text($("route-sound-status"),interrupted?"Alarm audio interrupted. GPS continues; test sound when safely parked.":(this.sound?.message||"Alarm audio unavailable on this device."));
     const alert=this.lastAlert;
     const visible=!!alert&&this.tracker?.id===alert.tripId;
     $("route-sound-event").hidden=!visible;
@@ -433,13 +419,18 @@ class LiveRoutes{
       text($("route-sound-event"),"GPS alert: "+names.join(" · "));
     }
   }
-  async toggleSound(){
-    if(!this.sound)return;
-    if(this.sound.ready)this.sound.mute();else await this.sound.enable();
+  async ensureSound(){
+    if(!this.sound){this.renderSound();return false;}
+    const pending=this.sound.enable();
     this.renderSound();
+    const ready=await pending;
+    this.renderSound();
+    return ready;
   }
   async testSound(){
-    if(this.sound)await this.sound.test();
+    if(this.sound){
+      const pending=this.sound.test();this.renderSound();await pending;
+    }
     this.renderSound();
   }
   readAlarmRow(){
@@ -451,41 +442,6 @@ class LiveRoutes{
   }
   clearAlarmForm(){
     for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon"])$(id).value="";
-  }
-  queueAlarm(){
-    if(!this.canManageAlarms())return;
-    try{
-      if(this.drafts.length&&this.draftRouteKey!==this.config.routeKey)throw Error("Queued locations belong to another route.");
-      if(this.drafts.length>=20)throw Error("Save the current 20 locations before adding more.");
-      const row=this.readAlarmRow();
-      if(this.drafts.some(x=>JSON.stringify(x)===JSON.stringify(row)))throw Error("This location is already queued.");
-      this.draftRouteKey=this.config.routeKey;this.draftRouteName=this.config.routeName;
-      this.drafts.push(row);this.clearAlarmForm();
-      this.configMessage="Location queued. Select Save queued alarms to activate it.";
-    }catch(e){this.configMessage=e.message;}
-    this.renderDrafts();this.renderControls();
-  }
-  clearDrafts(){
-    if(this.working)return;
-    this.drafts=[];this.draftRouteKey=null;this.draftRouteName="";
-    this.renderDrafts();this.renderControls();
-  }
-  renderDrafts(){
-    if(!this.hasUI())return;
-    const list=$("route-alarm-drafts-list");list.replaceChildren();
-    this.drafts.forEach((a,i)=>{
-      const row=node("div",undefined,"route"),description=node("div");
-      description.append(node("strong",a.name+" · "+(a.radius==="both"?"5 km and 1 km":a.radius+" km")),
-        node("p",a.latitude.toFixed(6)+", "+a.longitude.toFixed(6)));
-      const b=node("button","Remove","secondary");b.type="button";
-      b.addEventListener("click",()=>{
-        if(this.working)return;
-        this.drafts.splice(i,1);
-        if(!this.drafts.length){this.draftRouteKey=null;this.draftRouteName="";}
-        this.renderDrafts();this.renderControls();
-      });
-      row.append(description,b);list.append(row);
-    });
   }
   async saveBatch(rows,onSuccess){
     if(!this.canManageAlarms())return false;
@@ -501,18 +457,12 @@ class LiveRoutes{
       this.configMessage=entries.length+" alarm threshold(s) saved and active for this route.";
       return true;
     }catch(e){this.configMessage="Alarm save failed: "+e.message;return false;}
-    finally{this.working=false;this.renderDrafts();this.renderDefinitions();this.renderLogs();this.renderControls();}
+    finally{this.working=false;this.renderDefinitions();this.renderLogs();this.renderControls();}
   }
   async addAlarm(){
     if(!this.canManageAlarms())return;
     try{await this.saveBatch([this.readAlarmRow()],()=>this.clearAlarmForm());}
     catch(e){this.configMessage=e.message;this.renderControls();}
-  }
-  async saveQueuedAlarms(){
-    if(!this.canManageAlarms()||!this.drafts.length||this.draftRouteKey!==this.config.routeKey)return;
-    await this.saveBatch(this.drafts,()=>{
-      this.drafts=[];this.draftRouteKey=null;this.draftRouteName="";
-    });
   }
   async disableAlarm(id){
     if(!this.canManageAlarms())return;

@@ -6,9 +6,11 @@ const hours=n=>Math.floor(n/60)+"h "+(Math.round(n%60))+"m";
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const id=()=>globalThis.crypto?.randomUUID?.()??("trip-"+Date.now()+"-"+Math.random().toString(36).slice(2));
 let trips=[],token="",editing=null,view="dashboard",busy=false,revision=0,connected=false;
+let authState="checking",remembered=false;
 function notice(message,error=false){$("notice").hidden=false;$("notice").className=error?"error":"";$("notice").textContent=message;window.scrollTo({top:0,behavior:"smooth"});}
 function parseRecords(raw){if(!Array.isArray(raw)||raw.length>10000)throw Error("Expected an array of up to 10,000 trips.");const result=raw.map(A.normalize);if(new Set(result.map(t=>t.id)).size!==result.length)throw Error("Duplicate trip IDs in backup.");return result;}
-const API_BASE=(window.Capacitor?.isNativePlatform?.()||location.origin==="https://localhost")?"https://my-driving-app.onrender.com/api/":"/api/";
+const NATIVE_API=!!(window.Capacitor?.isNativePlatform?.()||location.origin==="https://localhost");
+const API_BASE=NATIVE_API?"https://my-driving-app.onrender.com/api/":"/api/";
 async function request(path,method="GET",body,access=token){
   const headers={Accept:"application/json"};
   if(access)headers.Authorization="Bearer "+access;
@@ -16,9 +18,16 @@ async function request(path,method="GET",body,access=token){
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),path==="pincode"?15000:90000);
   try{
-    const res=await fetch(API_BASE+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",signal:controller.signal});
+    const res=await fetch(API_BASE+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:NATIVE_API?"omit":"same-origin",signal:controller.signal});
     let data;try{data=await res.json();}catch(_){throw Error("Render API did not return JSON. Check server deployment.");}
-    if(!res.ok){const error=Error(data.error||"Server request failed.");error.status=res.status;throw error;}
+    if(!res.ok){
+      if(res.status===401&&connected&&authState==="signed"&&!["session","logout"].includes(path)){
+        connected=false;token="";remembered=false;authState="required";
+        notice("Sign-in expired. Reconnect in Settings while safely parked. Any active trip remains on this device.",true);
+        render();
+      }
+      const error=Error(data.error||"Server request failed.");error.status=res.status;throw error;
+    }
     return data;
   }catch(e){if(e.name==="AbortError")throw Error("Server timed out. Refresh before retrying a save.");throw e;}
   finally{clearTimeout(timeout);}
@@ -65,7 +74,21 @@ const ds=A.daily(data),max=Math.max(1,...ds.map(d=>d.distance));$("chart-total")
 $("road-chart").innerHTML=breakdown(A.group(data,t=>t.roadType),m.distance);const rs=A.routeGroups(data).slice(0,5);$("routes").innerHTML=rs.length?rs.map(r=>'<div class="route"><div><strong>'+esc(r.name)+'</strong><p>'+r.count+' trip(s)</p></div><span>'+(r.distanceCount?fmt(r.distance)+' km':'—')+'</span></div>').join(""):empty("Your frequent routes will appear here.");$("quick-insights").innerHTML=renderInsights(A.insights(data).slice(0,3));$("recent").innerHTML=table(sorted(data).slice(0,5));}
 function renderTrips(){const q=$("search").value.toLowerCase().trim(),road=$("road-filter").value;const data=sorted(trips).filter(t=>(!road||road===t.roadType)&&(!q||[t.routeName,t.origin,t.destination,t.vehicle,t.notes,t.date,t.startPincode].some(x=>x.toLowerCase().includes(q))));$("trip-count").textContent=data.length+" of "+trips.length+" trip(s)";$("trip-list").innerHTML=table(data,true);}
 function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerHTML=metric("RECORDED TRIPS",fmt(m.count,0),m.sampleCount+" sample trip(s)")+metric("AVERAGE SPEED",m.averageSpeed===null?"—":fmt(m.averageSpeed)+" km/h","Distance ÷ driving time")+metric("AVERAGE TRIP",m.distanceCount?fmt(m.distance/m.distanceCount)+" km":"—","Distance per measured trip")+metric("BREAK TIME",hours(m.breakMinutes),"All reported breaks");$("full-insights").innerHTML=renderInsights(A.insights(trips));$("time-chart").innerHTML=breakdown(A.group(trips,A.timeOfDay).sort((a,b)=>b.count-a.count),trips.length,"count");const vs=A.group(trips,t=>t.vehicle);$("vehicles").innerHTML=vs.length?vs.map(v=>'<div class="route"><div><strong>'+esc(v.name)+'</strong><p>'+v.count+' trip(s) · '+hours(v.duration)+'</p></div><span>'+(v.distanceCount?fmt(v.distance)+' km':'—')+'</span></div>').join(""):empty("Vehicle analysis appears after adding trips.");}
+function renderAuth(){
+  $("server-sign-in").hidden=authState==="checking"||authState==="signed";
+  $("remember-device-option").hidden=NATIVE_API;
+  $("server-token").disabled=busy;
+  $("remember-device").disabled=busy;
+  $("connect-server").disabled=busy;
+  $("connect-server").textContent=authState==="signed"?"Refresh / reconnect":authState==="checking"?"Connecting…":"Connect / retry";
+  $("disconnect-server").disabled=busy||(!connected&&authState==="required");
+  $("auth-status").textContent=authState==="checking"?"Checking your saved sign-in…":
+    authState==="signed"?(remembered?"Signed in on this browser for up to 30 days. ":"Signed in for this app session. ")+(connected?"Connected to Databricks.":"Use Refresh / reconnect; no token re-entry needed unless sign-in expired."):
+    authState==="required"?"Enter your application access token once to sign in.":
+    "Connection unavailable. Retry first; enter the token only if sign-in is required.";
+}
 function render(){
+  renderAuth();
   $("storage-label").textContent=connected?"Databricks · connected":"Databricks · not connected";
   for(const k of ["add-trip","export-csv","backup","import-file","sample","remove-sample"])$(k).disabled=!connected||busy;
   renderDashboard();renderTrips();renderAnalysis();renderDashboardTripTiming();
@@ -82,7 +105,7 @@ const Recovery=new window.DriveTripRecovery.Recovery({request:(...args)=>request
 function renderRecovery(){
   const pending=Recovery.pending;
   const box=$("trip-recovery-actions");
-  box.hidden=!pending;
+  box.hidden=!pending||!connected;
   textIfChanged("trip-recovery-message",Recovery.message+(Recovery.dirty?" · Latest checkpoint pending confirmation.":"")+(Recovery.warning?" · "+Recovery.warning:""));
   textIfChanged("trip-recovery-summary",pending?pending.route+" · Started "+tripClockLabel(new Date(pending.startedAt))+" · "+pending.phase:"");
   $("restore-active-trip").disabled=!connected||busy||!Recovery.ready||!pending;
@@ -114,7 +137,7 @@ async function recoverTrip(endNow){
   busy=true;render();
   try{
     const needsSound=!endNow&&cp.phase!=="finished";
-    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Check device audio and retry while safely parked.");
     const config=await request("live-route?route="+encodeURIComponent(cp.route),"GET");
     const latest=await request("active-trip?deviceId="+encodeURIComponent(Recovery.device),"GET");
     if(latest?.checkpoint?.tripId===cp.tripId&&latest.checkpoint.phase!=="retired"){
@@ -123,7 +146,7 @@ async function recoverTrip(endNow){
     }else if(latest?.checkpoint?.phase==="retired"&&latest.checkpoint.tripId===cp.tripId){
       throw Error("This trip was already closed. Reconnect before continuing.");
     }
-    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(needsSound&&!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Check device audio and retry while safely parked.");
     if(Recovery.pending?.tripId!==cp.tripId||!Recovery.locked)throw Error("Trip checkpoint changed. Reconnect first.");
     const d=trackerFor(cp.tripId);d.restore(cp);
     LiveRoutes.applyConfig(config);LiveRoutes.renderDefinitions();
@@ -194,7 +217,7 @@ $("start-trip-time").addEventListener("click",async()=>{
   if(!LiveRoutes.prepareStart())return;
   busy=true;render();
   try{
-    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Check device audio and retry while safely parked.");
     if(!connected||dashboardTrip||!Recovery.canStart())return;
     window.DriveGPS.clearDraft();
     dashboardTrip=trackerFor(id());
@@ -210,7 +233,7 @@ $("resume-trip-time").addEventListener("click",async()=>{
   if(busy||!d||d.phase!=="paused")return;
   busy=true;render();
   try{
-    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Test sound and retry while safely parked.");
+    if(!await LiveRoutes.ensureSound())throw Error("Required alarm audio could not initialize. Check device audio and retry while safely parked.");
     if(dashboardTrip===d&&d.phase==="paused"&&Recovery.locked)d.resume();
   }catch(e){notice(e.message,true);}
   finally{busy=false;render();}
@@ -422,26 +445,59 @@ $("backup").onclick=()=>download("driving-backup.json",JSON.stringify({version:1
 $("import-file").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>15*1024*1024)throw Error("Backup file exceeds 15 MB.");const raw=JSON.parse(await file.text());if(raw.version!==1)throw Error("Unsupported backup version.");const incoming=parseRecords(raw.trips);if(!confirm("Merge "+incoming.length+" trip(s) into Databricks? Matching IDs will be updated."))return;const map=new Map(trips.map(t=>[t.id,t]));incoming.forEach(t=>map.set(t.id,t));await persist([...map.values()]);notice("Backup imported.");}catch(error){notice(error.message,true);}finally{e.target.value="";}};
 $("sample").onclick=async()=>{if(trips.some(t=>t.sample)){notice("Sample trips are already present.");return;}const rows=[["Pune","Mumbai",155,180,"Highway",10,1050],["Pune","Kothrud",12,36,"City",1.1,115],["Pune","Satara",112,135,"Highway",7.6,790],["Satara","Pune",113,140,"Mixed",7.5,780],["Pune","Hinjewadi",25,65,"City",2,210],["Pune","Mumbai",156,190,"Highway",10.2,1070],["Mumbai","Pune",159,195,"Highway",10.1,1060]];try{const demo=rows.map((r,i)=>{const d=new Date();d.setDate(d.getDate()-(rows.length-1-i));return A.normalize({id:id(),date:A.localDate(d),time:i%2?"17:00":"08:30",origin:r[0],destination:r[1],distance:r[2],duration:r[3],roadType:r[4],fuel:r[5],fuelCost:r[6],vehicle:"Sample car",breakMinutes:i%2?15:0,continuousMinutes:i%2?Math.min(90,r[3]):r[3],fatigue:i%3?"Low":"Moderate",sample:true});});await persist([...trips,...demo]);notice("Seven sample trips added. They are included in the analysis until removed.");}catch(error){notice(error.message,true);}};
 $("remove-sample").onclick=async()=>{try{await persist(trips.filter(t=>!t.sample));notice("Sample trips removed.");}catch(error){notice(error.message,true);}};
-$("connect-server").onclick=async()=>{
+async function connectServer(automatic=false){
   if(busy)return;
-  const btn=$("connect-server"),access=$("server-token").value.trim()||token;
-  if(!access){notice("Enter your Render application access token.",true);return;}
-  busy=true;btn.disabled=true;connected=false;
+  const input=$("server-token"),supplied=automatic?"":input.value.trim();
+  let access=supplied||token, usingCookie=!access&&!NATIVE_API, issued=false;
+  if(NATIVE_API&&!access){
+    authState="required";render();navigate("settings");
+    notice("Enter the access token to connect this app.",true);return;
+  }
+  busy=true;if(automatic)authState="checking";render();
   try{
-    const data=await request("trips","GET",undefined,access);
+    if(supplied&&!NATIVE_API&&$("remember-device").checked){
+      await request("session","POST",{},supplied);
+      token="";access="";usingCookie=true;issued=true;remembered=true;
+    }
+    let data;
+    try{data=await request("trips","GET",undefined,access);}
+    catch(error){
+      // Some private browsers block persistent cookies. Authenticate in memory
+      // for the current session rather than repeatedly submitting the token.
+      if(!issued||error.status!==401)throw error;
+      data=await request("trips","GET",undefined,supplied);
+      access=supplied;usingCookie=false;remembered=false;
+    }
     if(!Number.isSafeInteger(data.revision)||data.revision<0)throw Error("Invalid journal revision.");
     const list=parseRecords(data.trips);
-    token=access;revision=data.revision;trips=list;connected=true;$("server-token").value="";
+    token=usingCookie?"":access;remembered=usingCookie;authState="signed";
+    revision=data.revision;trips=list;connected=true;input.value="";
     await Recovery.check(list.map(t=>t.id));checkpointQueueStats();
-    navigate("dashboard");notice("Connected. Loaded "+trips.length+" trip(s) from Databricks.");
-  }catch(error){trips=[];notice(error.message,true);}
-  finally{busy=false;btn.disabled=false;render();}
-};
-$("disconnect-server").onclick=()=>{
+    navigate("dashboard");notice("Connected. Loaded "+trips.length+" trip(s) from Databricks."+(!usingCookie&&issued?" Browser did not retain sign-in; connected for this session.":""));
+  }catch(error){
+    connected=false;
+    if(error.status===401){token="";remembered=false;authState="required";trips=[];input.value="";
+      navigate("settings");notice("Sign in once using your application access token.",automatic?false:true);
+    }else{
+      if(issued){authState="signed";token="";remembered=true;input.value="";}
+      else if(authState!=="signed")authState="unknown";
+      navigate("settings");notice("Could not connect: "+error.message+" Retry the connection.",true);
+    }
+  }finally{busy=false;render();}
+}
+$("connect-server").onclick=()=>void connectServer(false);
+$("server-token").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();void connectServer(false);}});
+$("disconnect-server").onclick=async()=>{
   if(busy)return;
-  if(dashboardTrip)Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);else Recovery.release();
-  connected=false;token="";revision=0;trips=[];$("server-token").value="";
-  window.DriveGPS.clearDraft();render();notice("Disconnected from Databricks.");
+  if(dashboardTrip){notice("Complete or discard the current trip before signing out.",true);return;}
+  busy=true;render();
+  try{
+    if(!NATIVE_API)await request("logout","POST",{},"");
+    Recovery.release();connected=false;token="";remembered=false;authState="required";revision=0;trips=[];$("server-token").value="";
+    placeLookups.clear();window.DriveGPS.clearDraft();
+    navigate("settings");notice(NATIVE_API?"Signed out.":"Signed out. This browser's saved sign-in was removed.");
+  }catch(error){notice("Unable to sign out: "+error.message+". Retry when online.",true);}
+  finally{busy=false;render();}
 };
 const vehicleChoice = document.getElementById("vehicle-choice");
 const customVehicle = document.getElementById("custom-vehicle");
@@ -580,4 +636,4 @@ function syncDestinationChoice() {
 
 validateDestination();
 
-render();navigate("settings");notice("Connect to Databricks using your Render application access token.");
+render();navigate(NATIVE_API?"settings":"dashboard");void connectServer(true);

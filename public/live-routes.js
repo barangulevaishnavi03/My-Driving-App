@@ -62,7 +62,6 @@ class LiveRoutes{
       });
       $("route-load").addEventListener("click",()=>void this.loadRoute());
       $("route-add-alarm").addEventListener("click",()=>void this.addAlarm());
-      $("route-sound-test").addEventListener("click",()=>void this.testSound());
       this.renderSound();
       $("route-retry").addEventListener("click",()=>{this.retryAt=0;void this.flush();});
       root.addEventListener("beforeunload",e=>{if(this.queue.length){e.preventDefault();e.returnValue="";}});
@@ -408,9 +407,9 @@ class LiveRoutes{
   }
   renderSound(){
     if(!this.hasUI())return;
-    $("route-sound-test").disabled=!this.sound||!!this.sound.unlocking;
     const interrupted=this.tracker?.phase==="running"&&!this.sound?.ready&&!this.sound?.unlocking;
-    text($("route-sound-status"),interrupted?"Alarm audio interrupted. GPS continues; test sound when safely parked.":(this.sound?.message||"Alarm audio unavailable on this device."));
+    text($("route-sound-status"),interrupted?"Alarm audio interrupted. GPS continues; check device audio when safely parked.":(this.sound?.message||"Alarm audio unavailable on this device."));
+    text($("route-notification-status"),this.sound?.notificationStatus?.()||"Device notifications unavailable. Named alerts appear here.");
     const alert=this.lastAlert;
     const visible=!!alert&&this.tracker?.id===alert.tripId;
     $("route-sound-event").hidden=!visible;
@@ -422,16 +421,11 @@ class LiveRoutes{
   async ensureSound(){
     if(!this.sound){this.renderSound();return false;}
     const pending=this.sound.enable();
+    this.sound.enableNotifications?.();
     this.renderSound();
     const ready=await pending;
     this.renderSound();
     return ready;
-  }
-  async testSound(){
-    if(this.sound){
-      const pending=this.sound.test();this.renderSound();await pending;
-    }
-    this.renderSound();
   }
   readAlarmRow(){
     const name=$("route-alarm-name").value.trim(),lat=$("route-alarm-lat").value.trim(),lon=$("route-alarm-lon").value.trim();

@@ -10,10 +10,10 @@
 <script defer src="analytics.js?v=tripform1"></script>
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
-<script defer src="alarm-sound.js?v=required2"></script>
-<script defer src="live-routes.js?v=required2"></script>
+<script defer src="alarm-sound.js?v=remember1"></script>
+<script defer src="live-routes.js?v=remember1"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="app.js?v=tripform1"></script>
+<script defer src="app.js?v=remember1"></script>
 </head>
 <body>
 <div class="shell">
@@ -66,10 +66,8 @@
           <p class="hint" id="route-upload-status" role="status">GPS points will be saved during an active trip.</p>
           <button id="route-retry" type="button" class="secondary" disabled style="margin-top:8px">Retry pending uploads</button>
           <div style="margin-top:12px">
-            <div class="button-row">
-              <button id="route-sound-test" type="button" class="secondary">Test sound</button>
-            </div>
-            <p id="route-sound-status" class="hint" role="status">Alarm sound is required and starts automatically with Start or Resume Trip. Test the device volume while parked.</p>
+            <p id="route-sound-status" class="hint" role="status">Alarm sound starts automatically with Start or Resume Trip.</p>
+            <p id="route-notification-status" class="hint" role="status">Allow notifications when asked to receive named GPS alarms.</p>
             <p id="route-sound-event" class="info" role="status" hidden></p>
           </div>
           <div id="route-data" hidden>
@@ -94,7 +92,7 @@
               <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>
             </details>
           </div>
-          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. Alarm sound is required to start or resume a trip; audible playback depends on device audio and active GPS tracking. Background tracking and push notifications are not supported yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
+          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. Alarm sound is required to start or resume a trip; audible playback depends on device audio and active GPS tracking. Named device notifications are shown when permitted while the app is tracking. Background GPS and push delivery are not supported yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
         </section>
         <div class="metrics" style="margin:12px 0">
           <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>
@@ -152,9 +150,12 @@
         <div class="setting-row"><div><strong>Explore the dashboard</strong><p>Add clearly marked sample trips or remove just the samples.</p></div><div class="button-row"><button class="secondary" id="sample">Add sample trips</button><button class="secondary" id="remove-sample">Remove samples</button></div></div>
       </article>
       <article class="panel settings-panel"><h2>Databricks connection</h2>
-        <p>Connect securely through your Render server. Your application token is kept in memory for this app session only.</p>
-        <label>Application access token<input id="server-token" type="password" autocomplete="off" placeholder="Your DRIVING_API_TOKEN"></label>
-        <div class="button-row"><button class="primary" id="connect-server">Connect / refresh trips</button><button class="secondary" id="disconnect-server">Disconnect</button></div>
+        <p id="auth-status" role="status">Checking your saved sign-in…</p>
+        <div id="server-sign-in" hidden>
+          <label>Application access token<input id="server-token" type="password" autocomplete="off" placeholder="Your DRIVING_API_TOKEN"></label>
+          <label id="remember-device-option" style="display:flex;align-items:center;flex-direction:row;gap:8px;margin-top:10px"><input id="remember-device" type="checkbox" checked style="width:auto"> Remember this browser for 30 days</label>
+        </div>
+        <div class="button-row"><button class="primary" id="connect-server">Connect / refresh trips</button><button class="secondary" id="disconnect-server">Sign out</button></div>
         <p class="muted">Do not enter a Databricks or geocoding API secret here. Trips save directly to Databricks. If temporarily unavailable, no trip is marked as saved.</p>
       </article>
     </section>

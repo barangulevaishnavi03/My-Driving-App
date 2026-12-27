@@ -60,16 +60,16 @@
   function normalize(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid trip record.");
     const t = {};
-    for (const [k,max] of Object.entries({id:100,date:10,time:5,origin:120,destination:120,vehicle:100,roadType:10,traffic:10,fatigue:10,notes:1000})) {
+    for (const [k,max] of Object.entries({id:100,date:10,time:5,routeName:120,origin:120,destination:120,vehicle:100,roadType:10,traffic:10,fatigue:10,notes:1000})) {
       t[k] = String(raw[k] ?? "").trim();
       if (t[k].length>max) throw Error(k+" is too long.");
     }
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(t.id)) throw Error("Invalid trip ID.");
     if (!validDate(t.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.time)) throw Error("Enter a valid date and departure time.");
     if (!t.origin || !t.destination || !t.vehicle) throw Error("Origin, destination and vehicle are required.");
-    if (!["City","Highway","Mixed"].includes(t.roadType)) throw Error("Select a road type.");
+    if (!["City","Highway","Mixed","Unknown","Rail"].includes(t.roadType)) throw Error("Select a road type.");
     if (!["","Light","Moderate","Heavy"].includes(t.traffic) || !["","Low","Moderate","High"].includes(t.fatigue)) throw Error("Invalid traffic or fatigue value.");
-    const specs = {odometerStart:[0,10000000],odometerEnd:[0,10000000],distance:[.1,100000],duration:[1,10080,true],breakMinutes:[0,10080,true],continuousMinutes:[1,10080,true],maxSpeed:[0,400],fuel:[.01,10000],fuelCost:[0,10000000],otherCost:[0,10000000]};
+    const specs = {odometerStart:[0,10000000],odometerEnd:[0,10000000],distance:[0,100000],duration:[1,10080,true],breakMinutes:[0,10080,true],continuousMinutes:[1,10080,true],maxSpeed:[0,400],fuel:[.01,10000],fuelCost:[0,10000000],otherCost:[0,10000000]};
     for (const [k,[min,max,integer]] of Object.entries(specs)) {
       const value = optionalNumber(raw[k]);
       if (value !== null && (!Number.isFinite(value)||value<min||value>max||(integer&&!Number.isInteger(value)))) throw Error("Invalid "+k+" value.");
@@ -98,12 +98,13 @@
         throw Error("Driving time must match the recorded start/end times and breaks.");
       t.duration = duration;
     }
-    if (t.distance === null || t.duration === null) throw Error("Distance and driving duration are required.");
+    if (t.duration === null) throw Error("Travel duration is required.");
+    if (!t.tracking && (t.distance===null || t.distance<.1)) throw Error("Manual trips require a distance of at least 0.1 km.");
     if ((t.odometerStart===null)!==(t.odometerEnd===null)) throw Error("Enter both odometer readings or leave both blank.");
-    if (t.odometerStart!==null && (t.odometerEnd<=t.odometerStart || Math.abs(t.distance-(t.odometerEnd-t.odometerStart))>.11)) throw Error("Distance must match the increasing odometer readings.");
+    if (t.odometerStart!==null && (t.distance===null || t.odometerEnd<=t.odometerStart || Math.abs(t.distance-(t.odometerEnd-t.odometerStart))>.11)) throw Error("Distance must match the increasing odometer readings.");
     if (t.continuousMinutes!==null && t.continuousMinutes>t.duration) throw Error("Longest continuous drive cannot exceed total driving time.");
     if (t.breakMinutes===0 && !(t.useTrackedTime&&t.tracking.breakCount) && t.continuousMinutes!==null && t.continuousMinutes!==t.duration) throw Error("With no recorded breaks, continuous and total driving time must match.");
-    if (t.maxSpeed!==null && t.maxSpeed+0.1<t.distance/(effectiveDrivingMinutes(t)/60)) throw Error("Maximum speed cannot be below calculated average speed.");
+    if (t.maxSpeed!==null && t.distance!==null && t.maxSpeed+0.1<t.distance/(effectiveDrivingMinutes(t)/60)) throw Error("Maximum speed cannot be below calculated average speed.");
     const pin=String(raw.startPincode??"").trim();
     if(pin&&!/^[1-9][0-9]{5}$/.test(pin))throw Error("Enter a valid 6-digit Indian PIN code.");
     t.startPincode=pin;
@@ -147,19 +148,20 @@
   }
   const sum=(a,f)=>a.reduce((v,t)=>v+f(t),0);
   function summarize(trips){
-    const distance=sum(trips,t=>t.distance), duration=sum(trips,t=>t.duration), fuelTrips=trips.filter(t=>t.fuel!==null), fuel=sum(fuelTrips,t=>t.fuel);
+    const measured=trips.filter(t=>t.distance!==null), distance=sum(measured,t=>t.distance), duration=sum(trips,t=>t.duration), fuelTrips=measured.filter(t=>t.fuel!==null), fuel=sum(fuelTrips,t=>t.fuel);
+    const measuredMinutes=sum(measured,effectiveDrivingMinutes);
     const fuelCost=sum(trips,t=>t.fuelCost??0), otherCost=sum(trips,t=>t.otherCost??0);
     const costs=trips.filter(t=>t.fuelCost!==null||t.otherCost!==null);
-    return {count:trips.length,distance,duration,breakMinutes:sum(trips,t=>t.breakMinutes),fuelEfficiency:fuel>0?sum(fuelTrips,t=>t.distance)/fuel:null,fuelCount:fuelTrips.length,averageSpeed:duration?distance/(sum(trips,effectiveDrivingMinutes)/60):null,cost:fuelCost+otherCost,costCount:costs.length,fuelCost,otherCost,sampleCount:trips.filter(t=>t.sample).length};
+    return {count:trips.length,distance,distanceCount:measured.length,duration,breakMinutes:sum(trips,t=>t.breakMinutes),fuelEfficiency:fuel>0?sum(fuelTrips,t=>t.distance)/fuel:null,fuelCount:fuelTrips.length,averageSpeed:measuredMinutes?distance/(measuredMinutes/60):null,cost:fuelCost+otherCost,costCount:costs.length,fuelCost,otherCost,sampleCount:trips.filter(t=>t.sample).length};
   }
   function group(trips,key){
     const out=new Map();
-    trips.forEach(t=>{const k=key(t);const row=out.get(k)||{name:k,count:0,distance:0,duration:0};row.count++;row.distance+=t.distance;row.duration+=t.duration;out.set(k,row)});
+    trips.forEach(t=>{const k=key(t);const row=out.get(k)||{name:k,count:0,distance:0,distanceCount:0,duration:0};row.count++;row.distance+=t.distance??0;if(t.distance!==null)row.distanceCount++;row.duration+=t.duration;out.set(k,row)});
     return [...out.values()].sort((a,b)=>b.distance-a.distance);
   }
   function routeGroups(trips){
     const map=new Map();
-    trips.forEach(t=>{const key=JSON.stringify([t.origin.toLocaleLowerCase(),t.destination.toLocaleLowerCase()]);const row=map.get(key)||{name:t.origin+" → "+t.destination,count:0,distance:0};row.count++;row.distance+=t.distance;map.set(key,row)});
+    trips.forEach(t=>{const key=t.routeName?JSON.stringify(["route",t.routeName.toLocaleLowerCase()]):JSON.stringify([t.origin.toLocaleLowerCase(),t.destination.toLocaleLowerCase()]);const row=map.get(key)||{name:t.routeName||t.origin+" → "+t.destination,count:0,distance:0,distanceCount:0};row.count++;row.distance+=t.distance??0;if(t.distance!==null)row.distanceCount++;map.set(key,row)});
     return [...map.values()].sort((a,b)=>b.count-a.count||b.distance-a.distance);
   }
   function daily(trips,max=10){return group(trips,t=>t.date).sort((a,b)=>a.name.localeCompare(b.name)).slice(-max);}
@@ -172,9 +174,9 @@
     const maxDrive=known.length?Math.max(...known.map(t=>t.continuousMinutes??t.duration)):null;
     const facts=[
       {title:"Most frequent route",detail:routes[0].name+" · "+routes[0].count+" recorded trip(s)."},
-      {title:"Main road type",detail:road[0].name+" accounts for "+Math.round(road[0].distance/m.distance*100)+"% of recorded distance."},
+      {title:"Main road type",detail:m.distance>0?road[0].name+" accounts for "+Math.round(road[0].distance/m.distance*100)+"% of recorded distance.":"No positive GPS distance recorded."},
       {title:"Departure pattern",detail:times[0].name+" is the most frequent departure period ("+times[0].count+" trip(s))."},
-      {title:"Average driving speed",detail:m.averageSpeed.toFixed(1)+" km/h, calculated from total distance and actual driving time. Not a speeding or safety assessment."},
+      {title:"Average driving speed",detail:m.averageSpeed===null?"No measured distance available.":m.averageSpeed.toFixed(1)+" km/h, calculated from trips with measured distance. Not a speeding or safety assessment."},
       {title:"Continuous driving",detail:maxDrive===null?"No longest continuous driving duration entered.": "Longest recorded continuous drive: "+maxDrive+" min (based on "+known.length+" of "+trips.length+" trips)."},
       {title:"Reported fatigue",detail:fatigueCount?fatigued+" of "+fatigueCount+" trips with fatigue entries were marked high.":"No fatigue ratings recorded."},
       {title:"Fuel economy",detail:m.fuelEfficiency===null?"Add fuel consumed in litres to estimate fuel economy.":m.fuelEfficiency.toFixed(1)+" km/l across "+m.fuelCount+" trip(s) with reported fuel consumption."},

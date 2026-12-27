@@ -7,13 +7,13 @@
 <title>My Driving App</title>
 <link rel="icon" type="image/png" href="logo.png">
 <link rel="stylesheet" href="style.css">
-<script defer src="analytics.js?v=livegps1"></script>
+<script defer src="analytics.js?v=tripform1"></script>
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
 <script defer src="alarm-sound.js?v=required2"></script>
 <script defer src="live-routes.js?v=required2"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="app.js?v=required2"></script>
+<script defer src="app.js?v=tripform1"></script>
 </head>
 <body>
 <div class="shell">
@@ -136,7 +136,7 @@
     </section>
     <section id="trips" class="view" hidden>
       <article class="panel"><div class="panel-header"><div><h2>Journey log</h2><p id="trip-count"></p></div><button class="secondary" id="export-csv">Export CSV</button></div>
-      <div class="filters"><label>Search trips<input id="search" placeholder="Location, vehicle, notes…"></label><label>Road type<select id="road-filter"><option value="">All roads</option><option>City</option><option>Highway</option><option>Mixed</option></select></label></div>
+      <div class="filters"><label>Search trips<input id="search" placeholder="Location, vehicle, notes…"></label><label>Road type<select id="road-filter"><option value="">All roads</option><option>City</option><option>Highway</option><option>Mixed</option><option value="Rail">Rail</option><option value="Unknown">Not recorded</option></select></label></div>
       <div id="trip-list"></div></article>
     </section>
     <section id="insights" class="view" hidden>
@@ -162,16 +162,17 @@
 </div>
 <dialog id="trip-dialog" aria-labelledby="form-title">
 <form id="trip-form">
-  <div class="dialog-header"><div><h2 id="form-title">Record a trip</h2><p>Complete trip details after arrival. Start and end times can be corrected before saving. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>
+  <div class="dialog-header"><div><h2 id="form-title">Record a trip</h2><p id="trip-form-intro">Complete trip details after arrival. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>
   <div class="form-content">
     <fieldset><legend>Journey</legend><div class="form-grid">
+      <label class="full">Route name<input name="routeName" maxlength="120" placeholder="Route name (optional for manual trips)"></label>
       <p class="full hint" id="trip-timing-status" role="status">Enter start and end date/time to calculate driving time.</p>
       <label id="tracking-time-choice" class="full" hidden style="display:flex;flex-direction:row;align-items:center;gap:8px"><input id="use-tracked-time" type="checkbox" style="width:auto" checked> Use recorded GPS trip timing (uncheck to correct dates, times or breaks manually)</label>
       <label>Start date *<input name="date" type="date" required></label>
       <label>Start time *<input name="time" type="time" required></label>
       <label>End date<input name="endDate" type="date"></label>
       <label>End time<input name="endTime" type="time"></label>
-      <label>Origin *
+      <label id="manual-origin">Origin *
     <select id="origin-choice" required>
         <option value="">Select origin</option>
         <option value="Pune">Pune</option>
@@ -188,7 +189,7 @@
            placeholder="Enter origin name"
            hidden>
 </label>
-      <label>
+      <label id="manual-destination">
         <div class="full">
     <strong>Destination *</strong>
 
@@ -202,11 +203,15 @@
            hidden>
 </div>
       </label>
+      <label id="automatic-origin" hidden>Origin<input id="automatic-origin-value" readonly type="text"></label>
+      <label id="automatic-destination" hidden>Destination<input id="automatic-destination-value" readonly type="text"></label>
+      <p id="automatic-place-status" class="full hint" role="status" hidden></p>
       <label>Vehicle *
     <select id="vehicle-choice" required>
         <option value="">Select vehicle</option>
         <option value="MH24CD6000">MH24CD6000</option>
         <option value="MH13CS2517">MH13CS2517</option>
+        <option value="Train">Train</option>
         <option value="__other__">Other</option>
     </select>
 
@@ -214,10 +219,10 @@
            name="vehicle"
            id="custom-vehicle"
            maxlength="100"
-           placeholder="Enter car number"
+           placeholder="Enter vehicle type or number"
            hidden>
 </label>
-      <label>Road type *<select name="roadType" required><option>City</option><option>Highway</option><option>Mixed</option></select></label>
+      <label id="manual-road-type">Road type<select name="roadType" required><option value="Unknown">Not recorded</option><option selected>City</option><option>Highway</option><option>Mixed</option><option>Rail</option></select></label>
     </div></fieldset>
     <fieldset id="gps-capture"><legend>Start location (optional)</legend>
       <p class="hint">While parked, capture your current GPS position before departure. Your coordinates will be saved with this trip and sent through Render to Geoapify for an automatic PIN-code suggestion.</p>
@@ -240,23 +245,13 @@
       <input type="hidden" name="endAccuracy"><input type="hidden" name="endCapturedAt">
     </fieldset>
     <fieldset><legend>Distance & time</legend><div class="form-grid">
-      <label>Start odometer (km)<input name="odometerStart" type="number" min="0" max="10000000" step="0.1"></label>
-      <label>End odometer (km)<input name="odometerEnd" type="number" min="0" max="10000000" step="0.1"></label>
-      <label>Distance (km) *<input name="distance" required type="number" min="0.1" max="100000" step="0.1"></label>
+      <label id="manual-odometer-start">Start odometer (km)<input name="odometerStart" type="number" min="0" max="10000000" step="0.1"></label>
+      <label id="manual-odometer-end">End odometer (km)<input name="odometerEnd" type="number" min="0" max="10000000" step="0.1"></label>
+      <label>Distance (km)<input name="distance" required type="number" min="0.1" max="100000" step="0.001" placeholder="Not available"></label>
       <label>Driving time (minutes)<input name="duration" type="number" min="1" max="10080" step="1" readonly></label>
       <label>Average speed (km/h)<input id="trip-average-speed" type="text" readonly placeholder="Calculated automatically"></label>
       <label>Break time (minutes)<input name="breakMinutes" type="number" min="0" max="10080" step="1" value="0"></label>
-      <label>Longest continuous drive (minutes)<input name="continuousMinutes" type="number" min="1" max="10080" step="1"></label>
-      <label>Maximum recorded speed (km/h)<input name="maxSpeed" type="number" min="0" max="400" step="0.1"></label>
-      <label>Traffic<select name="traffic"><option value="">Not recorded</option><option>Light</option><option>Moderate</option><option>Heavy</option></select></label>
     </div><p class="hint" id="distance-hint">Enter distance directly, or use both odometer readings. Driving time excludes breaks.</p></fieldset>
-    <fieldset><legend>Expense & experience (optional)</legend><div class="form-grid">
-      <label>Fuel consumed (litres)<input name="fuel" type="number" min="0.01" max="10000" step="0.01"></label>
-      <label>Fuel cost (₹)<input name="fuelCost" type="number" min="0" max="10000000" step="0.01"></label>
-      <label>Tolls, parking, other (₹)<input name="otherCost" type="number" min="0" max="10000000" step="0.01"></label>
-      <label>Fatigue after trip<select name="fatigue"><option value="">Not recorded</option><option>Low</option><option>Moderate</option><option>High</option></select></label>
-      <label class="full">Notes<textarea name="notes" maxlength="1000" rows="3" placeholder="Driving experience, weather, road condition…"></textarea></label>
-    </div></fieldset>
     <div id="form-error" role="alert" hidden></div>
   </div>
   <div class="dialog-footer"><button type="button" class="secondary" id="cancel-trip">Cancel</button><button class="primary" id="save-trip" type="submit">Save trip</button></div>

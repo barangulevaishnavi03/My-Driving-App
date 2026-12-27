@@ -39,18 +39,32 @@ async function persist(list){
     throw error;
   }finally{busy=false;render();}
 }
-window.DriveAPI={lookupPincode:(latitude,longitude)=>{requireConnection();return request("pincode","POST",{latitude,longitude});}};
+// Resolve only captured endpoints. Reuse the existing PIN lookup and serialize
+// requests so arrival and departure cannot compete for the server's lookup lock.
+const placeLookups=new Map();let placeTail=Promise.resolve();
+function lookupEndpoint(latitude,longitude){
+  requireConnection();
+  const key=latitude+","+longitude;
+  if(placeLookups.has(key))return placeLookups.get(key);
+  if(placeLookups.size>=64)placeLookups.delete(placeLookups.keys().next().value);
+  const result=placeTail.catch(()=>{}).then(()=>{requireConnection();return request("pincode","POST",{latitude,longitude});});
+  placeTail=result.catch(()=>{});
+  placeLookups.set(key,result);
+  result.catch(()=>{if(placeLookups.get(key)===result)placeLookups.delete(key);});
+  return result;
+}
+window.DriveAPI={lookupPincode:lookupEndpoint};
 function sorted(list){return [...list].sort((a,b)=>(b.date+" "+b.time).localeCompare(a.date+" "+a.time));}
 function empty(text){return '<div class="empty">'+esc(text)+'</div>';}
 function metric(label,value,detail){return '<div class="metric"><div class="label">'+esc(label)+'</div><div class="value">'+esc(value)+'</div><div class="detail">'+esc(detail)+'</div></div>';}
 function breakdown(rows,total,field="distance"){if(!rows.length)return empty("No trips recorded yet.");const colors=["#16a393","#3d83b0","#e2a953","#6f88a1"];return '<div class="breakdown">'+rows.map((r,i)=>{const pct=total?100*r[field]/total:0;return '<div class="breakdown-line"><strong>'+esc(r.name)+'</strong><span>'+fmt(pct,0)+'% · '+fmt(r[field],1)+(field==="distance"?" km":" trips")+'</span><div class="track"><span style="width:'+pct+'%;background:'+colors[i%colors.length]+'"></span></div></div>';}).join("")+'</div>';}
 function renderInsights(data){return data.length?data.map(x=>'<div class="insight"><span class="insight-icon">↗</span><div><strong>'+esc(x.title)+'</strong><p>'+esc(x.detail)+'</p></div></div>').join(""):empty("Record a trip to start analysing your patterns.");}
-function table(data,actions=false){if(!data.length)return empty("No matching journeys. Add a trip to begin.");return '<div class="table-wrap"><table><thead><tr><th>Date / time</th><th>Route / vehicle</th><th>Road</th><th>Distance</th><th>Drive time</th><th>Reported cost</th>'+(actions?"<th>Actions</th>":"")+'</tr></thead><tbody>'+data.map(t=>'<tr><td>'+esc(t.date)+'<small>'+esc(t.time)+(t.sample?' <span class="sample-tag">· Sample</span>':'')+'</small></td><td><strong>'+esc(t.origin)+" → "+esc(t.destination)+'</strong><small>'+esc(t.vehicle)+(t.startPincode?" · Start PIN "+esc(t.startPincode):"")+'</small></td><td>'+esc(t.roadType)+'</td><td>'+fmt(t.distance)+' km</td><td>'+hours(t.duration)+'</td><td>'+money(t.fuelCost===null&&t.otherCost===null?null:(t.fuelCost??0)+(t.otherCost??0))+'</td>'+(actions?'<td><div class="button-row"><button class="secondary" data-edit="'+esc(t.id)+'">Edit</button><button class="secondary" data-delete="'+esc(t.id)+'">Delete</button></div></td>':'')+'</tr>').join("")+'</tbody></table></div>';}
-function renderDashboard(){const data=A.filterPeriod(trips,$("period").value),m=A.summarize(data);$("metrics").innerHTML=metric("TOTAL DISTANCE",fmt(m.distance)+" km",m.count+" trip(s)"+(m.sampleCount?" · "+m.sampleCount+" sample":""))+metric("DRIVING TIME",hours(m.duration),hours(m.breakMinutes)+" recorded breaks")+metric("FUEL ECONOMY",m.fuelEfficiency===null?"—":fmt(m.fuelEfficiency)+" km/l",m.fuelCount+" trips with fuel data")+metric("REPORTED EXPENSES",m.costCount?money(m.cost):"—",m.costCount+" trips with expense data");
-const ds=A.daily(data),max=Math.max(1,...ds.map(d=>d.distance));$("chart-total").textContent=ds.length?"Latest "+ds.length+" active day(s)":"No data";$("distance-chart").innerHTML=ds.length?'<div class="bar-chart" aria-label="Kilometres by date">'+ds.map(d=>'<div class="bar-col" title="'+esc(d.name)+': '+fmt(d.distance)+' km"><span class="bar-value">'+fmt(d.distance,0)+'</span><div class="bar" style="height:'+Math.max(2,d.distance/max*72)+'%"></div><div class="bar-label">'+esc(d.name.slice(5))+'</div></div>').join("")+'</div>':empty("Your daily distance chart will appear here.");
-$("road-chart").innerHTML=breakdown(A.group(data,t=>t.roadType),m.distance);const rs=A.routeGroups(data).slice(0,5);$("routes").innerHTML=rs.length?rs.map(r=>'<div class="route"><div><strong>'+esc(r.name)+'</strong><p>'+r.count+' trip(s)</p></div><span>'+fmt(r.distance)+' km</span></div>').join(""):empty("Your frequent routes will appear here.");$("quick-insights").innerHTML=renderInsights(A.insights(data).slice(0,3));$("recent").innerHTML=table(sorted(data).slice(0,5));}
-function renderTrips(){const q=$("search").value.toLowerCase().trim(),road=$("road-filter").value;const data=sorted(trips).filter(t=>(!road||road===t.roadType)&&(!q||[t.origin,t.destination,t.vehicle,t.notes,t.date,t.startPincode].some(x=>x.toLowerCase().includes(q))));$("trip-count").textContent=data.length+" of "+trips.length+" trip(s)";$("trip-list").innerHTML=table(data,true);}
-function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerHTML=metric("RECORDED TRIPS",fmt(m.count,0),m.sampleCount+" sample trip(s)")+metric("AVERAGE SPEED",m.averageSpeed===null?"—":fmt(m.averageSpeed)+" km/h","Distance ÷ driving time")+metric("AVERAGE TRIP",m.count?fmt(m.distance/m.count)+" km":"—","Distance per trip")+metric("BREAK TIME",hours(m.breakMinutes),"All reported breaks");$("full-insights").innerHTML=renderInsights(A.insights(trips));$("time-chart").innerHTML=breakdown(A.group(trips,A.timeOfDay).sort((a,b)=>b.count-a.count),trips.length,"count");const vs=A.group(trips,t=>t.vehicle);$("vehicles").innerHTML=vs.length?vs.map(v=>'<div class="route"><div><strong>'+esc(v.name)+'</strong><p>'+v.count+' trip(s) · '+hours(v.duration)+'</p></div><span>'+fmt(v.distance)+' km</span></div>').join(""):empty("Vehicle analysis appears after adding trips.");}
+function table(data,actions=false){if(!data.length)return empty("No matching journeys. Add a trip to begin.");return '<div class="table-wrap"><table><thead><tr><th>Date / time</th><th>Route / vehicle</th><th>Road</th><th>Distance</th><th>Drive time</th><th>Reported cost</th>'+(actions?"<th>Actions</th>":"")+'</tr></thead><tbody>'+data.map(t=>'<tr><td>'+esc(t.date)+'<small>'+esc(t.time)+(t.sample?' <span class="sample-tag">· Sample</span>':'')+'</small></td><td><strong>'+esc(t.routeName||t.origin+" → "+t.destination)+'</strong>'+(t.routeName?'<small>'+esc(t.origin+" → "+t.destination)+'</small>':'')+'<small>'+esc(t.vehicle)+(t.startPincode?" · Start PIN "+esc(t.startPincode):"")+'</small></td><td>'+esc(t.roadType==="Unknown"?"Not recorded":t.roadType)+'</td><td>'+(t.distance===null?'—':fmt(t.distance,3)+' km')+'</td><td>'+hours(t.duration)+'</td><td>'+money(t.fuelCost===null&&t.otherCost===null?null:(t.fuelCost??0)+(t.otherCost??0))+'</td>'+(actions?'<td><div class="button-row"><button class="secondary" data-edit="'+esc(t.id)+'">Edit</button><button class="secondary" data-delete="'+esc(t.id)+'">Delete</button></div></td>':'')+'</tr>').join("")+'</tbody></table></div>';}
+function renderDashboard(){const data=A.filterPeriod(trips,$("period").value),m=A.summarize(data);$("metrics").innerHTML=metric("TOTAL DISTANCE",(m.count&&!m.distanceCount?"—":fmt(m.distance)+" km"),m.count+" trip(s)"+(m.count>m.distanceCount?" · "+(m.count-m.distanceCount)+" without distance":"")+(m.sampleCount?" · "+m.sampleCount+" sample":""))+metric("DRIVING TIME",hours(m.duration),hours(m.breakMinutes)+" recorded breaks")+metric("FUEL ECONOMY",m.fuelEfficiency===null?"—":fmt(m.fuelEfficiency)+" km/l",m.fuelCount+" trips with fuel data")+metric("REPORTED EXPENSES",m.costCount?money(m.cost):"—",m.costCount+" trips with expense data");
+const ds=A.daily(data),max=Math.max(1,...ds.map(d=>d.distance));$("chart-total").textContent=ds.length?"Latest "+ds.length+" active day(s)":"No data";$("distance-chart").innerHTML=ds.length?'<div class="bar-chart" aria-label="Kilometres by date">'+ds.map(d=>'<div class="bar-col" title="'+esc(d.name)+': '+fmt(d.distance)+' km"><span class="bar-value">'+(d.distanceCount?fmt(d.distance,0):"—")+'</span><div class="bar" style="height:'+(d.distanceCount?Math.max(2,d.distance/max*72):0)+'%"></div><div class="bar-label">'+esc(d.name.slice(5))+'</div></div>').join("")+'</div>':empty("Your daily distance chart will appear here.");
+$("road-chart").innerHTML=breakdown(A.group(data,t=>t.roadType),m.distance);const rs=A.routeGroups(data).slice(0,5);$("routes").innerHTML=rs.length?rs.map(r=>'<div class="route"><div><strong>'+esc(r.name)+'</strong><p>'+r.count+' trip(s)</p></div><span>'+(r.distanceCount?fmt(r.distance)+' km':'—')+'</span></div>').join(""):empty("Your frequent routes will appear here.");$("quick-insights").innerHTML=renderInsights(A.insights(data).slice(0,3));$("recent").innerHTML=table(sorted(data).slice(0,5));}
+function renderTrips(){const q=$("search").value.toLowerCase().trim(),road=$("road-filter").value;const data=sorted(trips).filter(t=>(!road||road===t.roadType)&&(!q||[t.routeName,t.origin,t.destination,t.vehicle,t.notes,t.date,t.startPincode].some(x=>x.toLowerCase().includes(q))));$("trip-count").textContent=data.length+" of "+trips.length+" trip(s)";$("trip-list").innerHTML=table(data,true);}
+function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerHTML=metric("RECORDED TRIPS",fmt(m.count,0),m.sampleCount+" sample trip(s)")+metric("AVERAGE SPEED",m.averageSpeed===null?"—":fmt(m.averageSpeed)+" km/h","Distance ÷ driving time")+metric("AVERAGE TRIP",m.distanceCount?fmt(m.distance/m.distanceCount)+" km":"—","Distance per measured trip")+metric("BREAK TIME",hours(m.breakMinutes),"All reported breaks");$("full-insights").innerHTML=renderInsights(A.insights(trips));$("time-chart").innerHTML=breakdown(A.group(trips,A.timeOfDay).sort((a,b)=>b.count-a.count),trips.length,"count");const vs=A.group(trips,t=>t.vehicle);$("vehicles").innerHTML=vs.length?vs.map(v=>'<div class="route"><div><strong>'+esc(v.name)+'</strong><p>'+v.count+' trip(s) · '+hours(v.duration)+'</p></div><span>'+(v.distanceCount?fmt(v.distance)+' km':'—')+'</span></div>').join(""):empty("Vehicle analysis appears after adding trips.");}
 function render(){
   $("storage-label").textContent=connected?"Databricks · connected":"Databricks · not connected";
   for(const k of ["add-trip","export-csv","backup","import-file","sample","remove-sample"])$(k).disabled=!connected||busy;
@@ -61,7 +75,7 @@ const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURN
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
 // Dashboard GPS tracker with device checkpoint and Databricks recovery.
-let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null;
+let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null,formGeneration=0;
 const Tracker=window.DriveTripTracker;
 const LiveRoutes=window.DriveLiveRoutes.create({request:(...args)=>request(...args)});
 const Recovery=new window.DriveTripRecovery.Recovery({request:(...args)=>request(...args),connected:()=>connected});
@@ -264,8 +278,8 @@ function refreshTripTiming(requireComplete=false){
       f.duration.value=String(duration);message="Elapsed: "+elapsed+" min | Breaks: "+breaks+" min | Driving: "+duration+" min";
     }
   }catch(error){message=error.message;if(requireComplete)throw error;}
-  const distance=Number(f.distance.value),duration=preciseMinutes??Number(f.duration.value);
-  $("trip-average-speed").value=distance>0&&duration>0?(distance*60/duration).toFixed(1):"";
+  const distance=f.distance.value===""?null:Number(f.distance.value),duration=preciseMinutes??Number(f.duration.value);
+  $("trip-average-speed").value=distance!==null&&distance>=0&&duration>0?(distance*60/duration).toFixed(1):"";
   status.textContent=message;
 }
 const arrivalKeys=["endLatitude","endLongitude","endAccuracy","endCapturedAt"];
@@ -278,19 +292,74 @@ function renderArrival(){
 }
 $("clear-arrival-gps").addEventListener("click",()=>{arrivalKeys.forEach(k=>form.elements[k].value="");renderArrival();});
 $("use-tracked-time").addEventListener("change",()=>{syncRecordedTime(true);refreshTripTiming();});
+function trackedDistance(tracking){
+  if(!tracking||tracking.gpsFixCount<2)return null;
+  if(tracking.estimatedDistanceKm===0&&tracking.gpsGapCount>0)return null;
+  return tracking.estimatedDistanceKm;
+}
+function endpointLabel(point){
+  return point&&Number.isFinite(point.lat)&&Number.isFinite(point.lon)?
+    "GPS "+point.lat.toFixed(6)+", "+point.lon.toFixed(6):"Not captured";
+}
+function autoPlace(which,value){
+  const f=form.elements,key=which==="start"?"origin":"destination";
+  f[key].value=value;$("automatic-"+key+"-value").value=value;
+}
+function populateEndpointNames(d,generation){
+  const endpoints=[["start",d.startPoint],["end",d.endPoint]];
+  const current=()=>dialog.open&&finishingDashboardTrip&&dashboardTrip===d&&formGeneration===generation;
+  for(const [which,point] of endpoints)autoPlace(which,endpointLabel(point));
+  const pending=endpoints.filter(([,p])=>p);
+  if(!pending.length){$("automatic-place-status").textContent="No start or arrival GPS was captured.";return;}
+  $("automatic-place-status").textContent="Looking up captured locations. GPS coordinates are retained if a place name is unavailable.";
+  let unresolved=0;
+  Promise.all(pending.map(async([which,point])=>{
+    try{
+      const result=await lookupEndpoint(point.lat,point.lon);
+      if(!current())return;
+      if(typeof result?.place==="string"&&result.place.trim())autoPlace(which,result.place.trim().slice(0,120));else unresolved++;
+      if(typeof result?.pincode==="string"&&/^[1-9][0-9]{5}$/.test(result.pincode))form.elements[which+"Pincode"].value=result.pincode;
+    }catch(_){if(current())unresolved++;}
+  })).then(()=>{
+    if(current())$("automatic-place-status").textContent=unresolved?"Place lookup unavailable for "+unresolved+" location(s); captured GPS coordinates retained.":pending.length<2?"Available GPS place resolved. Other endpoint was not captured.":"Places taken from captured departure and arrival GPS.";
+  });
+}
+function setTripFormMode(automatic){
+  const f=form.elements;
+  for(const id of ["manual-origin","manual-destination","manual-road-type","manual-odometer-start","manual-odometer-end","gps-capture","arrival-gps"])$(id).hidden=automatic;
+  for(const id of ["automatic-origin","automatic-destination","automatic-place-status"])$(id).hidden=!automatic;
+  $("origin-choice").disabled=automatic;
+  for(const checkbox of $("destination-options").querySelectorAll("input")){
+    checkbox.disabled=automatic;if(automatic)checkbox.setCustomValidity("");
+  }
+  if(automatic){
+    f.origin.required=false;f.destination.required=false;
+    $("custom-origin").hidden=true;$("custom-destination").hidden=true;
+    f.roadType.value="Unknown";f.odometerStart.value="";f.odometerEnd.value="";
+    $("tracking-time-choice").hidden=true;
+  }else{syncOriginChoice();syncDestinationChoice();}
+  f.routeName.readOnly=automatic;f.distance.readOnly=automatic;
+  f.distance.required=!automatic&&!formTracking;
+  f.distance.min=formTracking?"0":"0.1";
+  $("trip-form-intro").textContent=automatic?"Review the recorded trip, select your vehicle and save. Use only while safely parked.":"Complete trip details after arrival. Use only while safely parked.";
+}
 function openTripTiming(trip,fromDashboard=false){
   legacyTripTiming=Boolean(trip&&!trip.endDate&&!trip.endTime);
   finishingDashboardTrip=!!fromDashboard;formTracking=null;
   const f=form.elements;
   if(fromDashboard){
     const d=dashboardTrip;
-    try{formTracking=A.normalizeTracking(d.metadata());}catch(error){notice("Recorded timing could not be validated: "+error.message+". Enter corrected times manually.",true);}
+    try{formTracking=A.normalizeTracking(d.metadata());}catch(error){notice("Recorded timing could not be validated: "+error.message+". The trip was preserved on the dashboard.",true);}
     f.date.value=A.localDate(d.start);f.time.value=tripClockTime(d.start);
     f.endDate.value=A.localDate(d.end);f.endTime.value=tripClockTime(d.end);
     window.DriveGPS.open({...Tracker.endpoint(d.startPoint,"start"),startPincode:d.startPin||""});
     const destination=Tracker.endpoint(d.endPoint,"end");
     arrivalKeys.forEach(k=>f[k].value=destination[k]??"");f.endPincode.value=d.endPin||"";
-    f.distance.value=d.distanceKm>=0.1?d.distanceKm.toFixed(1):"";
+    const measured=trackedDistance(formTracking);
+    f.distance.value=measured===null?"":String(measured);
+    f.routeName.value=LiveRoutes.session?.routeName||LiveRoutes.session?.route||Recovery.current?.route||"";
+    // Initialize even before geocoding returns, preserving actual direction.
+    autoPlace("start",endpointLabel(d.startPoint));autoPlace("end",endpointLabel(d.endPoint));
   }else{
     formTracking=trip?.tracking?A.normalizeTracking(trip.tracking):null;
     window.DriveGPS.open(trip);
@@ -306,6 +375,11 @@ function openTripTiming(trip,fromDashboard=false){
   $("distance-hint").textContent=formTracking?
     (formTracking.gpsFixCount<2||formTracking.estimatedDistanceKm<0.1?"No reliable positive GPS distance. Enter the actual distance or both odometer readings.":"GPS estimate: "+formTracking.estimatedDistanceKm.toFixed(2)+" km; "+formTracking.gpsGapCount+" detected gap(s)/jump(s). Verify distance or use both odometer readings."):
     "Enter distance directly, or use both odometer readings. Driving time excludes breaks.";
+  setTripFormMode(fromDashboard);
+  if(fromDashboard){
+    const d=trackedDistance(formTracking);
+    $("distance-hint").textContent=d===null?"GPS distance unavailable. The trip can still be saved without distance or average speed.":"Recorded GPS distance estimate"+(formTracking.gpsGapCount?" (may be incomplete; "+formTracking.gpsGapCount+" tracking gap(s))":"")+".";
+  }
   renderArrival();refreshTripTiming();
 }
 form.addEventListener("input", e=>{
@@ -319,10 +393,11 @@ window.addEventListener("beforeunload",e=>{
   if(unsavedStartedTrip()||(dashboardTrip&&Recovery.warning.startsWith("Device checkpoint storage failed"))) { e.preventDefault(); e.returnValue=""; }
 });
 
-function openTrip(trip, fromDashboard=false){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
+function openTrip(trip, fromDashboard=false){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=fromDashboard?"Complete trip":trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");formGeneration++;form.elements.vehicle.value=fromDashboard?"":trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
 syncDestinationChoice();
 syncVehicleChoice();
-openTripTiming(trip,fromDashboard);dialog.showModal();}
+openTripTiming(trip,fromDashboard);dialog.showModal();
+if(fromDashboard)populateEndpointNames(dashboardTrip,formGeneration);}
 function canCloseTrip(){
   if(busy)return false;
   if(finishingDashboardTrip&&dashboardTrip)
@@ -332,12 +407,17 @@ function canCloseTrip(){
 function closeTrip(){if(canCloseTrip())dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
 form.elements.odometerStart.addEventListener("input",calcDistance);form.elements.odometerEnd.addEventListener("input",calcDistance);
-form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{refreshTripTiming(true);const record=A.normalize({...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
+form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{if(finishingDashboardTrip){
+  if(!dashboardTrip||dashboardTrip.phase!=="finished"||!formTracking)throw Error("Recorded trip is unavailable. Return to the dashboard and reopen trip details.");
+  if(!form.elements.routeName.value.trim())throw Error("Recorded route is unavailable. Return to the dashboard and reopen trip details.");
+  form.elements.roadType.value=form.elements.vehicle.value.toLowerCase()==="train"?"Rail":"Unknown";
+}
+refreshTripTiming(true);const record=A.normalize({...editing,...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
 $("add-trip").onclick=()=>openTrip();$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(!canCloseTrip())e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.view)navigate(b.dataset.view);if(b.dataset.goto)navigate(b.dataset.goto);if(b.dataset.edit){const t=trips.find(x=>x.id===b.dataset.edit);if(t)openTrip(t);}if(b.dataset.delete){const t=trips.find(x=>x.id===b.dataset.delete);if(t&&confirm("Delete this trip?")){try{await persist(trips.filter(x=>x.id!==t.id));notice("Trip deleted from Databricks.");}catch(error){notice(error.message,true);}}}});
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function csvCell(x){let s=String(x??"");if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
-$("export-csv").onclick=()=>{const keys=["date","time","endDate","endTime","origin","destination","vehicle","roadType","odometerStart","odometerEnd","distance","duration","breakMinutes","continuousMinutes","maxSpeed","traffic","fuel","fuelCost","otherCost","fatigue","notes","sample","startLatitude","startLongitude","startAccuracy","startCapturedAt","startPincode","endLatitude","endLongitude","endAccuracy","endCapturedAt","endPincode","useTrackedTime","tracking"];download("driving-trips.csv","\uFEFF"+[keys.join(","),...sorted(trips).map(t=>keys.map(k=>csvCell(k==="tracking"&&t[k]?JSON.stringify(t[k]):t[k])).join(","))].join("\r\n"),"text/csv;charset=utf-8");};
+$("export-csv").onclick=()=>{const keys=["routeName","date","time","endDate","endTime","origin","destination","vehicle","roadType","odometerStart","odometerEnd","distance","duration","breakMinutes","continuousMinutes","maxSpeed","traffic","fuel","fuelCost","otherCost","fatigue","notes","sample","startLatitude","startLongitude","startAccuracy","startCapturedAt","startPincode","endLatitude","endLongitude","endAccuracy","endCapturedAt","endPincode","useTrackedTime","tracking"];download("driving-trips.csv","\uFEFF"+[keys.join(","),...sorted(trips).map(t=>keys.map(k=>csvCell(k==="tracking"&&t[k]?JSON.stringify(t[k]):t[k])).join(","))].join("\r\n"),"text/csv;charset=utf-8");};
 $("backup").onclick=()=>download("driving-backup.json",JSON.stringify({version:1,trips},null,2),"application/json");
 $("import-file").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>15*1024*1024)throw Error("Backup file exceeds 15 MB.");const raw=JSON.parse(await file.text());if(raw.version!==1)throw Error("Unsupported backup version.");const incoming=parseRecords(raw.trips);if(!confirm("Merge "+incoming.length+" trip(s) into Databricks? Matching IDs will be updated."))return;const map=new Map(trips.map(t=>[t.id,t]));incoming.forEach(t=>map.set(t.id,t));await persist([...map.values()]);notice("Backup imported.");}catch(error){notice(error.message,true);}finally{e.target.value="";}};
 $("sample").onclick=async()=>{if(trips.some(t=>t.sample)){notice("Sample trips are already present.");return;}const rows=[["Pune","Mumbai",155,180,"Highway",10,1050],["Pune","Kothrud",12,36,"City",1.1,115],["Pune","Satara",112,135,"Highway",7.6,790],["Satara","Pune",113,140,"Mixed",7.5,780],["Pune","Hinjewadi",25,65,"City",2,210],["Pune","Mumbai",156,190,"Highway",10.2,1070],["Mumbai","Pune",159,195,"Highway",10.1,1060]];try{const demo=rows.map((r,i)=>{const d=new Date();d.setDate(d.getDate()-(rows.length-1-i));return A.normalize({id:id(),date:A.localDate(d),time:i%2?"17:00":"08:30",origin:r[0],destination:r[1],distance:r[2],duration:r[3],roadType:r[4],fuel:r[5],fuelCost:r[6],vehicle:"Sample car",breakMinutes:i%2?15:0,continuousMinutes:i%2?Math.min(90,r[3]):r[3],fatigue:i%3?"Low":"Moderate",sample:true});});await persist([...trips,...demo]);notice("Seven sample trips added. They are included in the analysis until removed.");}catch(error){notice(error.message,true);}};

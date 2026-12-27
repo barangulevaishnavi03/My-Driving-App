@@ -50,7 +50,7 @@ class AlarmNotifications {
     // no duplicate or replay of a previously triggered alarm.
     for(const {alarm,distanceKm} of hits){
       const title=alarm.name;
-      const body="Within "+alarm.radiusKm+" km · "+distanceKm.toFixed(2)+" km away. My Driving App";
+      const body="Within "+Math.round(alarm.radiusKm*1000).toLocaleString("en-IN")+" m · "+Math.round(distanceKm*1000).toLocaleString("en-IN")+" m away. My Driving App";
       const options={body,tag:"driving-alarm-"+alarm.id,renotify:true};
       try{
         if(registration?.showNotification)await registration.showNotification(title,options);
@@ -130,7 +130,7 @@ class AlarmSound {
     if(!hits?.length)return Promise.resolve(false);
     // Notification failure/permission denial never blocks audio or database logging.
     try{void Promise.resolve(this.notifications?.show(hits)).catch(()=>{});}catch(_){}
-    const urgent=hits.some(h=>h.alarm.radiusKm===1);
+    const urgent=hits.some(h=>h.alarm.radiusKm<=0.2||h.alarm.radiusKm===1);
     if(this.ready)return Promise.resolve(this.pulse(urgent));
     // Previously unlocked audio may resume without another gesture. Combine
     // simultaneous pending alerts; never replay after the trip is paused/stopped.

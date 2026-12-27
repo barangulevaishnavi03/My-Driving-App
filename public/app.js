@@ -16,7 +16,7 @@ async function request(path,method="GET",body,access=token){
   if(access)headers.Authorization="Bearer "+access;
   if(body!==undefined)headers["Content-Type"]="application/json";
   const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),["pincode","places/search"].includes(path)?15000:90000);
+  const timeout=setTimeout(()=>controller.abort(),path==="places/search"?30000:path==="pincode"?15000:90000);
   try{
     const res=await fetch(API_BASE+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:NATIVE_API?"omit":"same-origin",signal:controller.signal});
     let data;try{data=await res.json();}catch(_){throw Error("Render API did not return JSON. Check server deployment.");}

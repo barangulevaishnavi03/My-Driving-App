@@ -10,10 +10,10 @@
 <script defer src="analytics.js?v=tripform1"></script>
 <script defer src="gps.js?v=places1"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
-<script defer src="alarm-sound.js?v=remember1"></script>
-<script defer src="live-routes.js?v=places1"></script>
+<script defer src="alarm-sound.js?v=metre2"></script>
+<script defer src="live-routes.js?v=metre2"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="app.js?v=places1"></script>
+<script defer src="app.js?v=metre2"></script>
 </head>
 <body>
 <div class="shell">
@@ -75,22 +75,24 @@
             <p id="route-alarm-notice" class="info" role="status" hidden style="margin:12px 0"></p>
             <details style="margin-top:12px">
               <summary style="font-weight:650;cursor:pointer">Manage route alarms</summary>
-              <p class="hint">Add or disable alarms before or during a trip while safely parked. Active route alarms refresh every minute while the app is open and connected. Choose both radii for two alerts. Add each location directly; repeat to add more alarms.</p>
+              <p class="hint">Add alarms before or during a trip while safely parked.</p>
               <div class="form-grid" style="margin-top:10px">
-                <label class="full">Location / stop name<input id="route-place-query" type="search" maxlength="200" placeholder="e.g. Nanded Railway Station" autocomplete="off"></label>
-                <div class="button-row full"><button type="button" class="secondary" id="route-place-search">Search location</button></div>
-                <label class="full" id="route-place-results-wrap" hidden>Select the correct location<select id="route-place-results"><option value="">Select location</option></select></label>
+                <label class="full">Location / stop name<input id="route-place-query" type="search" maxlength="200" placeholder="Search station, landmark or place" autocomplete="off"></label>
+                <div class="button-row full"><button type="button" class="secondary" id="route-place-search">Search location</button><button type="button" class="secondary" id="route-nearby-search">Nearby places</button></div>
+                <p class="hint full" id="route-location-bias" role="status" hidden></p>
+                <div class="full" id="route-place-results-wrap" hidden><strong>Suggested locations</strong><div id="route-place-results" style="display:grid;gap:6px;margin-top:8px"></div></div>
                 <p class="hint full" id="route-place-status" role="status" hidden></p>
-                <div class="full" id="route-place-confirmation" hidden><strong id="route-place-selected"></strong><p><a class="text-btn" id="route-place-map" target="_blank" rel="noopener noreferrer">Verify location in Google Maps</a></p></div>
-                <label>Trigger radius<select id="route-alarm-radius"><option value="5">5 km</option><option value="1">1 km</option><option value="both">5 km and 1 km</option></select></label>
+                <div class="full" id="route-place-confirmation" hidden><strong id="route-place-selected"></strong><p id="route-place-distance" class="hint"></p><p><a class="text-btn" id="route-place-map" target="_blank" rel="noopener noreferrer">Verify location in Google Maps</a></p></div>
+                <label>Trigger radius<select id="route-alarm-radius"><option value="500">500 m</option><option value="200">200 m</option><option value="both">500 m and 200 m</option></select></label>
                 <div class="button-row full">
                   <button id="route-add-alarm" type="button" class="primary">Add alarm now</button>
                 </div>
               </div>
               <p class="hint">Location search provided by <a href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Geoapify</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
-              <h3 style="margin-top:14px">Active alarms</h3>
-              <div id="route-alarms-list" style="margin-top:12px"><p class="hint">Load a route first.</p></div>
             </details>
+            <h3 style="margin-top:14px">Active alarms</h3>
+            <p class="hint">Distance from current GPS position (straight-line, not road distance).</p>
+            <div id="route-alarms-list" style="margin-top:12px"><p class="hint">Load a route first.</p></div>
             <details open style="margin-top:12px">
               <summary style="font-weight:650;cursor:pointer">Alarm logs</summary>
               <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>

@@ -7,6 +7,10 @@ from urllib.request import Request, urlopen
 from threading import Lock
 import argparse
 import hmac
+from hashlib import sha256
+from http.cookies import SimpleCookie, CookieError
+import secrets
+import time
 import json
 import os
 import re
@@ -269,6 +273,35 @@ def lookup_pincode(lat,lon):
 def allowed_origins():
     return {os.getenv("DRIVING_ORIGIN",RENDER_ORIGIN).rstrip("/"),RENDER_ORIGIN,"https://localhost"}
 
+# Remember a browser using an opaque, signed, fixed-expiry session cookie.
+# The application access token remains on the server; rotation invalidates
+# outstanding sessions. Never store the original token in browser storage.
+SESSION_COOKIE="__Host-driving_session"
+SESSION_MAX_AGE=30*24*3600
+
+def session_signature(token, payload):
+    return hmac.new(token.encode("utf-8"),("my-driving-session-v1:"+payload).encode("ascii"),sha256).hexdigest()
+
+def new_session(token, now=None):
+    expires=int(time.time() if now is None else now)+SESSION_MAX_AGE
+    payload=f"v1.{expires}.{secrets.token_hex(16)}"
+    return payload+"."+session_signature(token,payload)
+
+def valid_session(token, value, now=None):
+    if not isinstance(value,str) or not re.fullmatch(r"v1\.\d{1,12}\.[0-9a-f]{32}\.[0-9a-f]{64}",value):
+        return False
+    version,expires,nonce,signature=value.split(".")
+    at=int(time.time() if now is None else now)
+    if not at<int(expires)<=at+SESSION_MAX_AGE:return False
+    return hmac.compare_digest(signature,session_signature(token,".".join((version,expires,nonce))))
+
+def session_cookie(value="", max_age=0):
+    return f"{SESSION_COOKIE}={value}; Path=/; Max-Age={max_age}; Secure; HttpOnly; SameSite=Strict"
+
+def web_origins():
+    # Capacitor's cross-origin bearer flow remains separate.
+    return {RENDER_ORIGIN,os.getenv("DRIVING_ORIGIN",RENDER_ORIGIN).rstrip("/")} - {"https://localhost"}
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(PUBLIC),**kw)
     def end_headers(self):
@@ -284,23 +317,61 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Headers","Authorization, Content-Type, Accept")
             self.send_header("Access-Control-Allow-Methods","GET, POST, PUT, OPTIONS")
         super().end_headers()
-    def json_response(self,status,data):
+    def json_response(self,status,data,*,cookie=None):
         body=json.dumps(data,ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type","application/json; charset=utf-8")
         self.send_header("Content-Length",str(len(body)))
+        if cookie is not None:self.send_header("Set-Cookie",cookie)
         self.end_headers()
         self.wfile.write(body)
-    def authorize(self):
+    def same_web_request(self, require_origin=False):
+        origin=self.headers.get("Origin")
+        fetch_site=self.headers.get("Sec-Fetch-Site")
+        if origin is not None and origin not in web_origins():return False
+        if require_origin and origin not in web_origins():return False
+        if fetch_site is not None and fetch_site not in ("same-origin","none"):return False
+        return True
+    def bearer_valid(self,token):
+        return hmac.compare_digest(self.headers.get("Authorization","").encode(),("Bearer "+token).encode())
+    def cookie_valid(self,token,method):
+        # Only a first-party web client may use a cookie for authorization.
+        # Require a matching Origin on all writes (CSRF protection).
+        if not self.same_web_request(require_origin=method not in ("GET","HEAD")):return False
+        try:
+            parsed=SimpleCookie()
+            raw=self.headers.get("Cookie","")
+            if len(raw)>8192:return False
+            parsed.load(raw)
+            entry=parsed.get(SESSION_COOKIE)
+            return entry is not None and valid_session(token,entry.value)
+        except (CookieError,ValueError,TypeError):return False
+    def authorize(self,method):
         origin=self.headers.get("Origin")
         if origin and origin not in allowed_origins():
             self.json_response(403,{"error":"Cross-origin request denied."});return False
         token=os.environ.get("DRIVING_API_TOKEN","")
         if len(token)<24:
             self.json_response(503,{"error":"Set a strong DRIVING_API_TOKEN in Render before using the trip database."});return False
-        if not hmac.compare_digest(self.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
-            self.json_response(401,{"error":"Enter your application access token in Settings."});return False
+        # If the caller explicitly provides a bearer, do not fall back to a cookie
+        # when that bearer is invalid.
+        ok=self.bearer_valid(token) if self.headers.get("Authorization") is not None else self.cookie_valid(token,method)
+        if not ok:
+            self.json_response(401,{"error":"Sign in using your application access token in Settings."});return False
         return True
+    def session_action(self,route,method):
+        if method!="POST":
+            self.json_response(405,{"error":"Use POST for session operations."});return
+        if not self.same_web_request(require_origin=True):
+            self.json_response(403,{"error":"Remembered sign-in is only available on the web app."});return
+        if route=="/api/logout":
+            self.json_response(200,{"signedOut":True},cookie=session_cookie());return
+        token=os.environ.get("DRIVING_API_TOKEN","")
+        if len(token)<24:
+            self.json_response(503,{"error":"Set a strong DRIVING_API_TOKEN in Render before using the trip database."});return
+        if not self.bearer_valid(token):
+            self.json_response(401,{"error":"Enter a valid application access token."});return
+        self.json_response(200,{"remembered":True,"maxAge":SESSION_MAX_AGE},cookie=session_cookie(new_session(token),SESSION_MAX_AGE))
     def read_body(self):
         if self.headers.get_content_type()!="application/json": raise Invalid("JSON body required.")
         try: size=int(self.headers.get("Content-Length","0"))
@@ -310,8 +381,10 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(value,dict): raise Invalid("JSON object required.")
         return value
     def api(self,method):
-        if not self.authorize():return
         route=self.path.split("?",1)[0]
+        if route in ("/api/session","/api/logout"):
+            self.session_action(route,method);return
+        if not self.authorize(method):return
         try:
             if route=="/api/trips" and method=="GET":
                 self.json_response(200,read_journal())

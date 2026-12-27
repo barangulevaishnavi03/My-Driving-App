@@ -1,9 +1,10 @@
 /* Foreground speed samples and manually marked breaker events. No synthetic GPS/speed. */
 (function(root){
 "use strict";
-const PREFIX="myDriving.graphPending.v1.", SAMPLE_MS=5000, WINDOW_MS=14*86400000,
+const PREFIX="myDriving.graphPending.v1.", NAME_PREFIX="myDriving.breakerName.v1.", SAMPLE_MS=5000, WINDOW_MS=14*86400000,
   FLUSH_MS=60000, MAX_PENDING=5000, MAX_SPEED_PENDING=4500;
 const finite=n=>typeof n==="number"&&Number.isFinite(n);
+const hasCoordinates=e=>finite(e?.latitude)&&finite(e?.longitude)&&Math.abs(e.latitude)<=90&&Math.abs(e.longitude)<=180;
 const $=id=>root.document?.getElementById(id);
 const text=(el,value)=>{if(el&&el.textContent!==value)el.textContent=value;};
 function node(tag,value){const el=root.document.createElement(tag);if(value!==undefined)el.textContent=value;return el;}
@@ -114,17 +115,19 @@ class TripGraph{
     this.pending=new Map();this.stores=new Map();this.connected=false;this.busy=false;this.active=null;this.tracker=null;
     this.sending=false;this.retryAt=0;this.error="";this.storageWarning="";this.selectedId="";this.trips=[];this.visible=false;
     this.optionSig="";this.listSig="";this.lastMark=null;this.lastSampleId="";this.lastPhase=null;
-    this.restore();
+    this.nameJobs=new Map();this.nameSending=false;this.nameRetryAt=0;this.nameError="";this.nameStorageWarning="";
+    this.restore();this.restoreNames();
     if(root.document){
       $("breaker-here").addEventListener("click",()=>this.toggleMenu());
       for(const level of [1,2,3])$("breaker-level-"+level).addEventListener("click",()=>this.mark(level));
       $("graph-trip-select").addEventListener("change",()=>{this.selectedId=$("graph-trip-select").value;this.listSig="";this.show();void this.load(this.selectedId);});
       $("graph-refresh").addEventListener("click",()=>{this.retryAt=0;void this.flush(true);void this.load(this.selectedId,true);});
-      $("graph-upload-retry").addEventListener("click",()=>{this.retryAt=0;void this.flush(true);});
+      $("graph-upload-retry").addEventListener("click",()=>{this.retryAt=0;this.nameRetryAt=0;void this.flush(true);void this.resolveNames();});
+      $("graph-resolve-names")?.addEventListener("click",()=>this.resolveMissing());
       root.addEventListener?.("resize",()=>{if(this.visible)this.renderGraph();});
       root.addEventListener?.("beforeunload",e=>{if(this.pending.size){e.preventDefault();e.returnValue="";}});
     }
-    if(timer)root.setInterval(()=>void this.flush(false),3000);
+    if(timer)root.setInterval(()=>{void this.flush(false);void this.resolveNames();},3000);
   }
   restore(){
     try{
@@ -139,6 +142,53 @@ class TripGraph{
         }catch(_){this.storageWarning="Some queued graph events could not be restored.";}
       }
     }catch(_){this.storageWarning="Device storage unavailable; unsent graph data may be lost on closure.";}
+  }
+  restoreNames(){
+    try{
+      for(let i=0;i<(this.storage?.length||0);i++){
+        const key=this.storage.key(i);if(!key?.startsWith(NAME_PREFIX))continue;
+        try{
+          const job=JSON.parse(this.storage.getItem(key));
+          if(typeof job?.tripId==="string"&&typeof job?.eventId==="string"&&key===NAME_PREFIX+job.tripId+"."+job.eventId)this.nameJobs.set(key,job);
+        }catch(_){this.nameStorageWarning="Some queued location lookups could not be restored.";}
+      }
+    }catch(_){this.nameStorageWarning="Location lookup retry storage unavailable.";}
+  }
+  enqueueName(tripId,event){
+    if(event.type!=="breaker"||event.locationName||!hasCoordinates(event))return false;
+    const key=NAME_PREFIX+tripId+"."+event.id;
+    if(this.nameJobs.has(key))return false;
+    if(this.nameJobs.size>=5000){this.nameStorageWarning="Location lookup queue full; resolve missing names from Graphical Analysis later.";return false;}
+    const job={tripId,eventId:event.id};
+    this.nameJobs.set(key,job);
+    try{if(!this.storage)throw Error("No storage");this.storage.setItem(key,JSON.stringify(job));}
+    catch(_){this.nameStorageWarning="Some location lookups are memory-only; missing names can be resolved later.";}
+    return true;
+  }
+  async resolveNames(){
+    if(this.nameSending||!this.connected||!this.nameJobs.size||this.now()<this.nameRetryAt)return;
+    this.nameSending=true;
+    try{
+      // One lookup per invocation, separate from the speed/graph upload queue.
+      const [key,job]=this.nameJobs.entries().next().value;
+      const data=await this.request("trip-graph/breaker-location","POST",job);
+      if(data?.tripId!==job.tripId||data.eventId!==job.eventId||!["resolved","not_found","no_gps"].includes(data.status)||
+        (data.status==="resolved"&&!(typeof data.locationName==="string"&&data.locationName.trim())))throw Error("Unexpected location lookup response.");
+      const e=this.stores.get(job.tripId)?.events.get(job.eventId);
+      if(e&&data.status==="resolved")e.locationName=data.locationName;
+      try{this.storage?.removeItem(key);}catch(_){this.nameStorageWarning="A completed location lookup could not be removed locally; retry is safe.";}
+      this.nameJobs.delete(key);this.nameError="";
+    }catch(e){this.nameError="Location lookup pending: "+e.message;this.nameRetryAt=this.now()+60000;}
+    finally{this.nameSending=false;this.renderStatus();if(this.visible)this.renderGraph();}
+  }
+  resolveMissing(){
+    const s=this.stores.get(this.selectedId);if(!s||!this.connected)return;
+    let queued=0;
+    for(const e of s.events.values()){
+      if(this.pending.has(PREFIX+this.selectedId+"."+e.id))continue;
+      if(this.enqueueName(this.selectedId,e)&&++queued>=50)break;
+    }
+    this.nameRetryAt=0;this.renderStatus();this.renderGraph();void this.resolveNames();
   }
   storeFor(id){
     if(!id)return null;
@@ -180,13 +230,14 @@ class TripGraph{
         const data=await this.request("trip-graph/events","POST",{tripId:first.tripId,route:first.route,startedAtMs:first.startedAtMs,events:batch.map(e=>e.event)});
         if(!Array.isArray(data?.savedIds)||!batch.every(e=>data.savedIds.includes(e.event.id)))throw Error("Graph save confirmation incomplete.");
         for(const e of batch){
+          this.enqueueName(e.tripId,e.event);
           try{this.storage?.removeItem(e.key);}catch(_){this.storageWarning="A saved graph event could not be removed locally; retries are safe.";}
           this.pending.delete(e.key);
         }
         this.error="";
       }
     }catch(e){this.error="Graph upload pending: "+e.message;this.retryAt=this.now()+30000;}
-    finally{this.sending=false;this.renderStatus();if(this.visible)this.renderGraph();}
+    finally{this.sending=false;this.renderStatus();if(this.visible)this.renderGraph();void this.resolveNames();}
   }
   toggleMenu(){
     if(!$("breaker-here")||$("breaker-here").disabled)return;
@@ -218,7 +269,7 @@ class TripGraph{
       }
     }
     this.lastPhase=tracker?.phase||null;
-    if(this.connected&&!wasConnected){this.retryAt=0;void this.flush(true);}
+    if(this.connected&&!wasConnected){this.retryAt=0;this.nameRetryAt=0;void this.flush(true);void this.resolveNames();}
     if(phase==="running"&&this.lastPhase!=="running"||previous&&!this.active)void this.flush(true);
     this.renderControls();this.renderStatus();
     if(this.visible){this.syncOptions();this.renderGraph();const s=this.storeFor(this.selectedId);if(this.connected&&s&&!s.loaded&&!s.loading&&!s.error)void this.load(this.selectedId);}
@@ -234,11 +285,15 @@ class TripGraph{
     if(!$("breaker-status"))return;
     const mark=this.lastMark, pending=this.pending.size, active=mark&&this.active?.tripId===mark.tripId;
     let msg=active?"Breaker Level "+mark.level+" marked · "+(this.pending.has(PREFIX+mark.tripId+"."+mark.id)?"pending Databricks save":"saved to Databricks")+(mark.hasFix?"":" · GPS position unavailable"):"";
-    if(this.error||this.storageWarning)msg=[msg,this.error,this.storageWarning].filter(Boolean).join(" · ");
+    if(active&&mark.hasFix&&!this.pending.has(PREFIX+mark.tripId+"."+mark.id)){
+      const e=this.stores.get(mark.tripId)?.events.get(mark.id);
+      msg+=" · "+(e?.locationName||(this.nameJobs.has(NAME_PREFIX+mark.tripId+"."+mark.id)?"resolving location name":"Location name unavailable"));
+    }
+    if(this.error||this.storageWarning||this.nameError||this.nameStorageWarning)msg=[msg,this.error,this.storageWarning,this.nameError,this.nameStorageWarning].filter(Boolean).join(" · ");
     text($("breaker-status"),msg);$("breaker-status").hidden=!msg;
-    $("graph-upload-retry").hidden=!pending||(!this.error&&!this.storageWarning);
-    $("graph-upload-retry").disabled=!this.connected||this.sending;
-    const status=[$("graph-status")&&pending?pending+" graph event(s) pending":"",this.error,this.storageWarning].filter(Boolean).join(" · ");
+    $("graph-upload-retry").hidden=(!pending||(!this.error&&!this.storageWarning))&&(!this.nameJobs.size||!this.nameError);
+    $("graph-upload-retry").disabled=!this.connected||this.sending||this.nameSending;
+    const status=[$("graph-status")&&pending?pending+" graph event(s) pending":"",this.error,this.storageWarning,this.nameJobs.size?this.nameJobs.size+" location name(s) pending":"",this.nameError,this.nameStorageWarning].filter(Boolean).join(" · ");
     text($("graph-status"),status);if($("graph-status"))$("graph-status").hidden=!status;
   }
   options(){
@@ -276,7 +331,7 @@ class TripGraph{
       const data=await this.request("trip-graph?tripId="+encodeURIComponent(id),"GET");
       if(data?.tripId!==id||!Array.isArray(data.events))throw Error("Unexpected graph response.");
       for(const e of data.events){
-        if(isEvent(e))s.events.set(e.id,e);
+        if(isEvent(e)){const old=s.events.get(e.id);if(!e.locationName&&old?.locationName)e.locationName=old.locationName;s.events.set(e.id,e);}
       }
       s.loaded=true;s.limited=!!data.breakerLimitReached;
     }catch(e){s.error="Could not load graph: "+e.message;}
@@ -300,14 +355,18 @@ class TripGraph{
       live?"Live speed: "+(validSpeed(reading)?Math.round(reading)+" km/h":"—"):"",data.speeds.length+" speed reading(s)",data.breakers.length+" breaker mark(s)",
       data.speeds.some(e=>e.id.startsWith("minute-"))?"Older trip: existing one-minute speed samples.":""].filter(Boolean);
     text($("graph-summary"),meta?msgs.join(" · "):"Start a trip or select a saved trip.");
-    const signature=this.selectedId+"|"+data.breakers.map(b=>b.id+":"+this.pending.has(PREFIX+this.selectedId+"."+b.id)).join(",");
+    const missing=data.breakers.some(b=>hasCoordinates(b)&&!b.locationName&&!this.pending.has(PREFIX+this.selectedId+"."+b.id)&&!this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id));
+    if($("graph-resolve-names"))$("graph-resolve-names").disabled=!this.connected||!missing;
+    const signature=JSON.stringify([this.selectedId,data.breakers.map(b=>[b.id,b.locationName||null,this.pending.has(PREFIX+this.selectedId+"."+b.id),this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id)])]);
     if(signature!==this.listSig){
       this.listSig=signature;const list=$("graph-breaker-list");list.replaceChildren();
       if(!data.breakers.length){list.append(node("p","No breaker marks for this trip."));return;}
       for(const b of [...data.breakers].reverse()){
         const row=node("div");row.className="route";
         const desc=node("div");desc.append(node("strong","Level "+b.level+" "+ "●".repeat(b.level)),node("p",new Date(b.atMs).toLocaleString()+" · "+elapsedLabel(b.atMs-data.startMs,true)+" elapsed · "+(validSpeed(b.speedKmh)?Math.round(b.speedKmh)+" km/h":"Speed unavailable")));
-        if(finite(b.latitude)&&finite(b.longitude)){
+        if(hasCoordinates(b)){
+          const naming=this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id)||this.pending.has(PREFIX+this.selectedId+"."+b.id);
+          desc.append(node("p",b.locationName||(naming?"Location name pending":"Location name unavailable")));
           const link=node("a","View breaker location");link.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(b.latitude+","+b.longitude);
           link.target="_blank";link.rel="noopener noreferrer";desc.append(link);
         }else desc.append(node("p","GPS location unavailable"));

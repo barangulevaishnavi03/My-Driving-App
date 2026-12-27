@@ -13,7 +13,7 @@
 <script defer src="alarm-sound.js?v=metre2"></script>
 <script defer src="live-routes.js?v=metre2"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="trip-graph.js?v=1"></script>
+<script defer src="trip-graph.js?v=2"></script>
 <script defer src="app.js?v=breakergraph2"></script>
 </head>
 <body>
@@ -149,7 +149,7 @@
         <div class="panel-header"><h2>Speed over time</h2></div>
         <div class="form-grid" style="margin-top:12px">
           <label class="full">Trip<select id="graph-trip-select"><option value="">No recorded trips</option></select></label>
-          <div class="button-row full"><button type="button" class="secondary" id="graph-refresh">Refresh graph</button></div>
+          <div class="button-row full"><button type="button" class="secondary" id="graph-refresh">Refresh graph</button> <button type="button" class="secondary" id="graph-resolve-names" disabled>Resolve missing location names</button></div>
         </div>
         <p class="hint" id="graph-summary" role="status">Start a trip or select a saved trip.</p>
         <p class="hint" id="graph-status" role="status" hidden></p>

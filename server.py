@@ -82,8 +82,8 @@ def validate_trips(value):
         raise Invalid("Expected up to 10,000 trip records.")
     ids=set()
     result=[]
-    strings={"id":100,"date":10,"time":5,"origin":120,"destination":120,"vehicle":100,"roadType":10,"traffic":10,"fatigue":10,"notes":1000}
-    specs={"odometerStart":(0,10000000,False),"odometerEnd":(0,10000000,False),"distance":(.1,100000,False),"duration":(1,10080,True),"breakMinutes":(0,10080,True),"continuousMinutes":(1,10080,True),"maxSpeed":(0,400,False),"fuel":(.01,10000,False),"fuelCost":(0,10000000,False),"otherCost":(0,10000000,False)}
+    strings={"id":100,"date":10,"time":5,"routeName":120,"origin":120,"destination":120,"vehicle":100,"roadType":10,"traffic":10,"fatigue":10,"notes":1000}
+    specs={"odometerStart":(0,10000000,False),"odometerEnd":(0,10000000,False),"distance":(0,100000,False),"duration":(1,10080,True),"breakMinutes":(0,10080,True),"continuousMinutes":(1,10080,True),"maxSpeed":(0,400,False),"fuel":(.01,10000,False),"fuelCost":(0,10000000,False),"otherCost":(0,10000000,False)}
     for item in value:
         if not isinstance(item,dict): raise Invalid("Invalid trip record.")
         t={}
@@ -97,12 +97,12 @@ def validate_trips(value):
         try: datetime.strptime(t["date"]+" "+t["time"],"%Y-%m-%d %H:%M")
         except ValueError: raise Invalid("Invalid trip date or time.") from None
         if not all(t[k] for k in ("origin","destination","vehicle")): raise Invalid("Origin, destination and vehicle are required.")
-        if t["roadType"] not in ("City","Highway","Mixed") or t["traffic"] not in ("","Light","Moderate","Heavy") or t["fatigue"] not in ("","Low","Moderate","High"): raise Invalid("Invalid road, traffic or fatigue value.")
+        if t["roadType"] not in ("City","Highway","Mixed","Unknown","Rail") or t["traffic"] not in ("","Light","Moderate","Heavy") or t["fatigue"] not in ("","Low","Moderate","High"): raise Invalid("Invalid road, traffic or fatigue value.")
         for key,(low,high,integer) in specs.items():
             v=item.get(key)
             if v is not None and (type(v) not in (float,int) or not low<=v<=high or (integer and v!=int(v))): raise Invalid("Invalid "+key+".")
             t[key]=v
-        if t["distance"] is None or t["duration"] is None: raise Invalid("Distance and duration are required.")
+        if t["duration"] is None: raise Invalid("Travel duration is required.")
         t["breakMinutes"]=t["breakMinutes"] or 0
         # Existing trips without an end time remain valid and unchanged.
         end_date=item.get("endDate","")
@@ -111,6 +111,8 @@ def validate_trips(value):
             raise Invalid("Invalid end date or time.")
         t["endDate"],t["endTime"]=end_date.strip(),end_time.strip()
         t["tracking"]=validate_tracking(item.get("tracking"))
+        if t["tracking"] is None and (t["distance"] is None or t["distance"]<.1):
+            raise Invalid("Manual trips require a distance of at least 0.1 km.")
         use_tracked=item.get("useTrackedTime",False)
         if type(use_tracked) is not bool: raise Invalid("Invalid tracked time setting.")
         t["useTrackedTime"]=use_tracked
@@ -131,10 +133,10 @@ def validate_trips(value):
             if not 1<=expected<=10080 or t["duration"]!=expected:
                 raise Invalid("Driving time must match start/end times minus breaks.")
         a,b=t["odometerStart"],t["odometerEnd"]
-        if (a is None)!=(b is None) or (a is not None and (b<=a or abs(t["distance"]-(b-a))>.11)): raise Invalid("Invalid odometer readings.")
+        if (a is None)!=(b is None) or (a is not None and (t["distance"] is None or b<=a or abs(t["distance"]-(b-a))>.11)): raise Invalid("Invalid odometer readings.")
         c=t["continuousMinutes"]
         if c is not None and (c>t["duration"] or (t["breakMinutes"]==0 and not (t["useTrackedTime"] and t["tracking"]["breakCount"]) and c!=t["duration"])): raise Invalid("Invalid continuous driving duration.")
-        if t["maxSpeed"] is not None and t["maxSpeed"]+.1<t["distance"]/((t["tracking"]["activeSeconds"]/60 if t["useTrackedTime"] else t["duration"])/60): raise Invalid("Maximum speed is below calculated average.")
+        if t["maxSpeed"] is not None and t["distance"] is not None and t["maxSpeed"]+.1<t["distance"]/((t["tracking"]["activeSeconds"]/60 if t["useTrackedTime"] else t["duration"])/60): raise Invalid("Maximum speed is below calculated average.")
         pin=item.get("startPincode", "")
         if not isinstance(pin,str) or (pin and not re.fullmatch(r"[1-9][0-9]{5}", pin)):
             raise Invalid("Enter a valid 6-digit Indian PIN code.")
@@ -238,19 +240,30 @@ pin_lock=Lock()
 def lookup_pincode(lat,lon):
     validate_coords(lat,lon)
     key=os.environ.get("GEOAPIFY_API_KEY","")
-    if not key: raise Unavailable("Automatic PIN lookup is not configured. Enter the PIN manually.")
+    if not key: raise Unavailable("Automatic location lookup is not configured.")
     url="https://api.geoapify.com/v1/geocode/reverse?"+urlencode({"lat":lat,"lon":lon,"format":"json","limit":1,"apiKey":key})
-    if not pin_lock.acquire(blocking=False): raise Unavailable("PIN lookup is busy. Enter it manually or try again.")
+    if not pin_lock.acquire(blocking=False): raise Unavailable("Location lookup is busy. Try again.")
     try:
         with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/2.0"}),timeout=8) as response:
             result=json.loads(response.read(256*1024))
         for row in result.get("results",[]):
+            if not isinstance(row,dict): continue
             pin=str(row.get("postcode","")).strip()
-            if row.get("country_code","").lower()=="in" and re.fullmatch(r"[1-9][0-9]{5}",pin):
-                return {"pincode":pin}
-        return {"pincode":None}
+            pin=pin if str(row.get("country_code","")).lower()=="in" and re.fullmatch(r"[1-9][0-9]{5}",pin) else None
+            # Return a readable locality, not a guessed direction from a route name.
+            parts=[]
+            for fields in (("suburb","district","neighbourhood"),("city","town","village","municipality","county"),("state",)):
+                for field in fields:
+                    value=row.get(field)
+                    if isinstance(value,str) and value.strip():
+                        value=" ".join(value.split())
+                        if value.casefold() not in [part.casefold() for part in parts]: parts.append(value)
+                        break
+            place=", ".join(parts) or (" ".join(row["formatted"].split()) if isinstance(row.get("formatted"),str) else "")
+            return {"pincode":pin,"place":place[:120] or None}
+        return {"pincode":None,"place":None}
     except Exception:
-        raise Unavailable("PIN lookup unavailable. Enter the PIN manually.") from None
+        raise Unavailable("Automatic location lookup unavailable.") from None
     finally: pin_lock.release()
 
 def allowed_origins():

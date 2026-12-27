@@ -243,13 +243,13 @@ def write_journal(revision,trips):
 # One authenticated, server-side Geoapify connection for named-place search
 # and reverse geocoding. Keep the API key off the client and limit concurrency.
 pin_lock=Lock()
-def geocode(path,params):
+def provider_rows(path,params,timeout=6):
     key=os.environ.get("GEOAPIFY_API_KEY","").strip()
     if not key: raise Unavailable("Location lookup is not configured. Check GEOAPIFY_API_KEY in Render.")
-    url="https://api.geoapify.com/v1/geocode/"+path+"?"+urlencode({**params,"format":"json","lang":"en","apiKey":key})
+    url="https://api.geoapify.com/"+path+"?"+urlencode({**params,"lang":"en","apiKey":key})
     if not pin_lock.acquire(timeout=2):raise Unavailable("Location lookup is busy. Please retry.")
     try:
-        with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/3.0"}),timeout=8) as response:
+        with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/3.0"}),timeout=timeout) as response:
             result=json.loads(response.read(512*1024))
         if not isinstance(result,dict):raise Unavailable("Location provider returned an unexpected response.")
         rows=result.get("results")
@@ -260,6 +260,7 @@ def geocode(path,params):
                 if not isinstance(feature,dict) or not isinstance(feature.get("properties"),dict):continue
                 row=dict(feature["properties"])
                 geometry=feature.get("geometry") or {}
+                if not isinstance(geometry,dict):continue
                 coords=geometry.get("coordinates")
                 if geometry.get("type")=="Point" and isinstance(coords,list) and len(coords)>=2:
                     row.setdefault("lon",coords[0]);row.setdefault("lat",coords[1])
@@ -273,6 +274,9 @@ def geocode(path,params):
     except (URLError,TimeoutError,OSError,json.JSONDecodeError,UnicodeDecodeError):
         raise Unavailable("Location lookup timed out or is unavailable. Retry later.") from None
     finally:pin_lock.release()
+
+def geocode(path,params):
+    return provider_rows("v1/geocode/"+path,{**params,"format":"json"})
 
 def cleaned(value):
     return " ".join(value.split()) if isinstance(value,str) else ""
@@ -305,24 +309,110 @@ def lookup_pincode(lat,lon):
         if place:return {"pincode":pin,"place":place}
     return {"pincode":pin,"place":None}
 
-def search_places(query):
-    if not isinstance(query,str):raise Invalid("Enter a location or stop name.")
-    query=cleaned(query)
-    if not 2<=len(query)<=200:raise Invalid("Enter a location or stop name of 2 to 200 characters.")
-    rows=geocode("search",{"text":query,"limit":6,"bias":"countrycode:in"})
+# Search using real map features; never turn a typed name into fabricated GPS.
+# Generic categories are resolved around a named city or the device's fresh fix.
+PLACE_CATEGORIES = [
+    (r"(?:railway|railroad|train)\s+stations?", "public_transport.train", "Railway stations"),
+    (r"metro\s+stations?", "public_transport.subway", "Metro stations"),
+    (r"bus\s+(?:stations?|stops?|stands?)", "public_transport.bus", "Bus stations and stops"),
+    (r"(?:petrol\s+pumps?|fuel\s+stations?|gas\s+stations?)", "service.vehicle.fuel", "Fuel stations"),
+    (r"hospitals?", "healthcare.hospital", "Hospitals"),
+    (r"hotels?", "accommodation.hotel", "Hotels"),
+    (r"restaurants?", "catering.restaurant", "Restaurants"),
+]
+NEARBY_CATEGORIES = ("public_transport.train,public_transport.bus,public_transport.subway,"
+                     "catering,commercial,healthcare.hospital,accommodation.hotel,service.vehicle.fuel,tourism.attraction")
+
+def search_result_rows(rows, named_only=False):
     results=[];seen=set()
     for row in rows:
         lat,lon=row.get("lat"),row.get("lon")
         try:validate_coords(lat,lon)
         except Invalid:continue
+        if named_only and not cleaned(row.get("name")):continue
         name=place_label(row,200)
         if not name:continue
-        marker=(name.casefold(),lat,lon)
+        marker=(name.casefold(),round(lat,6),round(lon,6))
         if marker in seen:continue
         seen.add(marker)
         results.append({"name":name,"latitude":lat,"longitude":lon})
-        if len(results)>=6:break
-    return {"results":results}
+        if len(results)>=8:break
+    return results
+
+def lookup_category(category,lat,lon,radius=30000):
+    return provider_rows("v2/places",{"categories":category,"conditions":"named",
+        "filter":f"circle:{lon},{lat},{radius}","bias":f"proximity:{lon},{lat}","limit":12})
+
+def search_places(query,location=None,mode="search"):
+    if not isinstance(query,str):raise Invalid("Enter a location or stop name.")
+    query=cleaned(query)
+    if mode not in ("autocomplete","search","nearby"):raise Invalid("Invalid location search mode.")
+    if (mode!="nearby" and not 2<=len(query)<=200) or len(query)>200:
+        raise Invalid("Enter a location or stop name of 2 to 200 characters.")
+    coords=None
+    if location is not None:
+        if not isinstance(location,dict):raise Invalid("Invalid current location.")
+        lat,lon=location.get("latitude"),location.get("longitude")
+        validate_coords(lat,lon);coords=(lat,lon)
+    if mode=="nearby":
+        if coords is None:return {"results":[],"message":"Allow location access or type a place name."}
+        rows=lookup_category(NEARBY_CATEGORIES,*coords,radius=5000)
+        return {"results":search_result_rows(rows,True),"message":"Nearby named places (within 5,000 m)."}
+    bias="countrycode:in"
+    if coords is not None:bias=f"proximity:{coords[1]},{coords[0]}|"+bias
+    params={"text":query,"limit":8,"bias":bias}
+    rows=geocode("autocomplete",params)
+    # A station/hospital query should not suggest a city centre as the stop.
+    category=None
+    for pattern,code,label in PLACE_CATEGORIES:
+        match=re.fullmatch(r"(.*?)\b("+pattern+r")(?:\s+near me)?",query,re.I)
+        if match:
+            category=(pattern,code,label,match.group(1).strip(" ,"));break
+    if category:
+        pattern,code,label,area=category
+        # Only retain POIs from the textual suggestions; city/street matches
+        # are not useful alarm targets for a generic station search.
+        actual=[r for r in rows if cleaned(r.get("name")) and
+                (r.get("result_type")=="amenity" or re.search(pattern,cleaned(r.get("name")),re.I))]
+        direct=search_result_rows(actual,True)
+        if len(direct)>=3:return {"results":direct,"message":""}
+        center=coords;center_label="your current location"
+        if area:
+            # Resolve the typed area independently, rather than silently
+            # substituting a local station when a distant city was requested.
+            city_rows=geocode("search",{"text":area,"type":"city","limit":3,"bias":bias})
+            center=None
+            for r in city_rows:
+                try:validate_coords(r.get("lat"),r.get("lon"))
+                except Invalid:continue
+                center=(r["lat"],r["lon"])
+                center_label=cleaned(r.get("city")) or cleaned(r.get("name")) or area
+                break
+        if center is not None:
+            try:
+                related=search_result_rows(lookup_category(code,*center),True)
+            except Unavailable:
+                if not direct:raise
+                related=[]
+            # Direct named matches first, then clearly labelled related places.
+            merged=[];seen=set()
+            for r in direct+related:
+                k=(r["name"].casefold(),round(r["latitude"],6),round(r["longitude"],6))
+                if k not in seen:merged.append(r);seen.add(k)
+            if merged:return {"results":merged[:8],"message":label+" near "+center_label+"; select the correct place."}
+        if direct:return {"results":direct,"message":""}
+        return {"results":[],"message":"No matching "+label.lower()+". Try the actual station or landmark name, or another city."}
+    results=search_result_rows(rows)
+    if not results and mode=="search":
+        results=search_result_rows(geocode("search",params))
+    # When name autocomplete misses a local business, search named POIs
+    # around the device only on an explicit search (not on every keystroke).
+    if not results and mode=="search" and coords is not None:
+        lat,lon=coords
+        results=search_result_rows(provider_rows("v2/places",{"categories":NEARBY_CATEGORIES,
+            "conditions":"named","name":query,"filter":f"circle:{lon},{lat},30000",
+            "bias":f"proximity:{lon},{lat}","limit":12}),True)
+    return {"results":results,"message":""}
 
 def allowed_origins():
     return {os.getenv("DRIVING_ORIGIN",RENDER_ORIGIN).rstrip("/"),RENDER_ORIGIN,"https://localhost"}
@@ -451,7 +541,8 @@ class Handler(SimpleHTTPRequestHandler):
                 data=self.read_body()
                 self.json_response(200,lookup_pincode(data.get("latitude"),data.get("longitude")))
             elif route=="/api/places/search" and method=="POST":
-                self.json_response(200,search_places(self.read_body().get("query")))
+                data=self.read_body()
+                self.json_response(200,search_places(data.get("query"),data.get("location"),data.get("mode","search")))
             elif route=="/api/active-trip":
                 import active_trips
                 from live_routes import RouteError

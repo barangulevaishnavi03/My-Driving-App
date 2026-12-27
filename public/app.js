@@ -7,6 +7,7 @@ const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const id=()=>globalThis.crypto?.randomUUID?.()??("trip-"+Date.now()+"-"+Math.random().toString(36).slice(2));
 let trips=[],token="",editing=null,view="dashboard",busy=false,revision=0,connected=false;
 let authState="checking",remembered=false;
+let registrationState="unknown";
 function notice(message,error=false){$("notice").hidden=false;$("notice").className=error?"error":"";$("notice").textContent=message;window.scrollTo({top:0,behavior:"smooth"});}
 function parseRecords(raw){if(!Array.isArray(raw)||raw.length>10000)throw Error("Expected an array of up to 10,000 trips.");const result=raw.map(A.normalize);if(new Set(result.map(t=>t.id)).size!==result.length)throw Error("Duplicate trip IDs in backup.");return result;}
 const NATIVE_API=!!(window.Capacitor?.isNativePlatform?.()||location.origin==="https://localhost");
@@ -78,6 +79,8 @@ function renderTrips(){const q=$("search").value.toLowerCase().trim(),road=$("ro
 function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerHTML=metric("RECORDED TRIPS",fmt(m.count,0),m.sampleCount+" sample trip(s)")+metric("AVERAGE SPEED",m.averageSpeed===null?"—":fmt(m.averageSpeed)+" km/h","Distance ÷ driving time")+metric("AVERAGE TRIP",m.distanceCount?fmt(m.distance/m.distanceCount)+" km":"—","Distance per measured trip")+metric("BREAK TIME",hours(m.breakMinutes),"All reported breaks");$("full-insights").innerHTML=renderInsights(A.insights(trips));$("time-chart").innerHTML=breakdown(A.group(trips,A.timeOfDay).sort((a,b)=>b.count-a.count),trips.length,"count");const vs=A.group(trips,t=>t.vehicle);$("vehicles").innerHTML=vs.length?vs.map(v=>'<div class="route"><div><strong>'+esc(v.name)+'</strong><p>'+v.count+' trip(s) · '+hours(v.duration)+'</p></div><span>'+(v.distanceCount?fmt(v.distance)+' km':'—')+'</span></div>').join(""):empty("Vehicle analysis appears after adding trips.");}
 function renderAuth(){
   $("server-sign-in").hidden=authState==="checking"||authState==="signed";
+  $("registration-status").hidden=registrationState!=="registered";
+  $("registration-status").textContent=registrationState==="registered"?"This device is registered.":"";
   $("remember-device-option").hidden=NATIVE_API;
   $("server-token").disabled=busy;
   $("remember-device").disabled=busy;
@@ -502,6 +505,40 @@ $("backup").onclick=()=>download("driving-backup.json",JSON.stringify({version:1
 $("import-file").onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>15*1024*1024)throw Error("Backup file exceeds 15 MB.");const raw=JSON.parse(await file.text());if(raw.version!==1)throw Error("Unsupported backup version.");const incoming=parseRecords(raw.trips);if(!confirm("Merge "+incoming.length+" trip(s) into Databricks? Matching IDs will be updated."))return;const map=new Map(trips.map(t=>[t.id,t]));incoming.forEach(t=>map.set(t.id,t));await persist([...map.values()]);notice("Backup imported.");}catch(error){notice(error.message,true);}finally{e.target.value="";}};
 $("sample").onclick=async()=>{if(trips.some(t=>t.sample)){notice("Sample trips are already present.");return;}const rows=[["Pune","Mumbai",155,180,"Highway",10,1050],["Pune","Kothrud",12,36,"City",1.1,115],["Pune","Satara",112,135,"Highway",7.6,790],["Satara","Pune",113,140,"Mixed",7.5,780],["Pune","Hinjewadi",25,65,"City",2,210],["Pune","Mumbai",156,190,"Highway",10.2,1070],["Mumbai","Pune",159,195,"Highway",10.1,1060]];try{const demo=rows.map((r,i)=>{const d=new Date();d.setDate(d.getDate()-(rows.length-1-i));return A.normalize({id:id(),date:A.localDate(d),time:i%2?"17:00":"08:30",origin:r[0],destination:r[1],distance:r[2],duration:r[3],roadType:r[4],fuel:r[5],fuelCost:r[6],vehicle:"Sample car",breakMinutes:i%2?15:0,continuousMinutes:i%2?Math.min(90,r[3]):r[3],fatigue:i%3?"Low":"Moderate",sample:true});});await persist([...trips,...demo]);notice("Seven sample trips added. They are included in the analysis until removed.");}catch(error){notice(error.message,true);}};
 $("remove-sample").onclick=async()=>{try{await persist(trips.filter(t=>!t.sample));notice("Sample trips removed.");}catch(error){notice(error.message,true);}};
+function showRegistration(){
+  const d=$("registration-dialog");
+  if(!d.open){$("registration-error").hidden=true;d.showModal();}
+}
+function closeRegistration(){
+  const d=$("registration-dialog");
+  if(d.open)d.close();
+  $("registration-form").reset();
+  $("registration-error").hidden=true;
+}
+$("registration-dialog").addEventListener("cancel",e=>e.preventDefault());
+$("registration-form").addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(busy||registrationState!=="required"||!Recovery.device)return;
+  const err=$("registration-error"),button=$("register-device");
+  const body={deviceId:Recovery.device,name:$("registration-name").value.trim(),
+    mobile:$("registration-mobile").value.trim(),city:$("registration-city").value.trim()};
+  if(!body.name||!body.mobile||!body.city){err.textContent="Enter your name, mobile number and city.";err.hidden=false;return;}
+  busy=true;button.disabled=true;button.textContent="Registering…";err.hidden=true;
+  let success=false;
+  try{
+    const result=await request("registration","POST",body);
+    if(result?.registered!==true)throw Error("Registration was not confirmed. Please retry.");
+    registrationState="registered";closeRegistration();success=true;
+  }catch(error){
+    if(error.status===401){
+      connected=false;token="";remembered=false;authState="required";
+      // Retain unsaved form contents in memory until the user signs in again.
+      $("registration-dialog").close();navigate("settings");
+      notice("Sign in again, then finish registration.",true);
+    }else{err.textContent=error.message;err.hidden=false;}
+  }finally{busy=false;button.disabled=false;button.textContent="Register and continue";render();}
+  if(success)await connectServer(false);
+});
 async function connectServer(automatic=false){
   if(busy)return;
   const input=$("server-token"),supplied=automatic?"":input.value.trim();
@@ -516,27 +553,40 @@ async function connectServer(automatic=false){
       await request("session","POST",{},supplied);
       token="";access="";usingCookie=true;issued=true;remembered=true;
     }
-    let data;
-    try{data=await request("trips","GET",undefined,access);}
+    if(!Recovery.device)throw Error("Device storage is unavailable. Enable persistent browser storage and reopen the app.");
+    const path="registration?deviceId="+encodeURIComponent(Recovery.device);
+    let status;
+    try{status=await request(path,"GET",undefined,access);}
     catch(error){
       // Some private browsers block persistent cookies. Authenticate in memory
       // for the current session rather than repeatedly submitting the token.
       if(!issued||error.status!==401)throw error;
-      data=await request("trips","GET",undefined,supplied);
+      status=await request(path,"GET",undefined,supplied);
       access=supplied;usingCookie=false;remembered=false;
     }
+    if(typeof status?.registered!=="boolean")throw Error("Invalid registration response.");
+    token=usingCookie?"":access;remembered=usingCookie;authState="signed";
+    input.value="";
+    registrationState=status.registered?"registered":"required";
+    if(!status.registered){
+      connected=false;trips=[];navigate("settings");
+      showRegistration();
+      return;
+    }
+    closeRegistration();
+    const data=await request("trips","GET",undefined,access);
     if(!Number.isSafeInteger(data.revision)||data.revision<0)throw Error("Invalid journal revision.");
     const list=parseRecords(data.trips);
-    token=usingCookie?"":access;remembered=usingCookie;authState="signed";
-    revision=data.revision;trips=list;connected=true;input.value="";
+    revision=data.revision;trips=list;connected=true;
     await Recovery.check(list.map(t=>t.id));checkpointQueueStats();
     navigate("dashboard");notice("Connected. Loaded "+trips.length+" trip(s) from Databricks."+(!usingCookie&&issued?" Browser did not retain sign-in; connected for this session.":""));
   }catch(error){
     connected=false;
     if(error.status===401){token="";remembered=false;authState="required";trips=[];input.value="";
+      if($("registration-dialog").open)$("registration-dialog").close();
       navigate("settings");notice("Sign in once using your application access token.",automatic?false:true);
     }else{
-      if(issued){authState="signed";token="";remembered=true;input.value="";}
+      if(issued&&authState!=="signed"){authState="signed";token="";remembered=true;input.value="";}
       else if(authState!=="signed")authState="unknown";
       navigate("settings");notice("Could not connect: "+error.message+" Retry the connection.",true);
     }

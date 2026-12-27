@@ -14,7 +14,7 @@
 <script defer src="live-routes.js?v=metre4"></script>
 <script defer src="trip-recovery.js?v=1"></script>
 <script defer src="trip-graph.js?v=2"></script>
-<script defer src="app.js?v=breakergraph2"></script>
+<script defer src="app.js?v=registration1"></script>
 </head>
 <body>
 <div class="shell">
@@ -186,6 +186,7 @@
       </article>
       <article class="panel settings-panel"><h2>Databricks connection</h2>
         <p id="auth-status" role="status">Checking your saved sign-in…</p>
+        <p id="registration-status" class="hint" role="status" hidden></p>
         <div id="server-sign-in" hidden>
           <label>Application access token<input id="server-token" type="password" autocomplete="off" placeholder="Your DRIVING_API_TOKEN"></label>
           <label id="remember-device-option" style="display:flex;align-items:center;flex-direction:row;gap:8px;margin-top:10px"><input id="remember-device" type="checkbox" checked style="width:auto"> Remember this browser for 30 days</label>
@@ -196,6 +197,21 @@
     </section>
   </main>
 </div>
+<dialog id="registration-dialog" aria-labelledby="registration-title" style="max-width:min(460px, calc(100vw - 24px))">
+  <form id="registration-form">
+    <div class="dialog-header"><div><h2 id="registration-title">Welcome to My Driving</h2><p>Register this device once to continue.</p></div></div>
+    <div class="form-content">
+      <div class="form-grid">
+        <label class="full">Name *<input id="registration-name" name="name" type="text" autocomplete="name" maxlength="100" required placeholder="Your full name"></label>
+        <label class="full">Mobile number *<input id="registration-mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required placeholder="10-digit mobile number"></label>
+        <label class="full">City *<input id="registration-city" name="city" type="text" autocomplete="address-level2" maxlength="100" required placeholder="e.g. Hyderabad"></label>
+      </div>
+      <p class="hint">These details will be saved in Databricks for this device. They are not requested again on this device. No GPS access is needed.</p>
+      <p id="registration-error" role="alert" class="hint" style="color:#912b27" hidden></p>
+    </div>
+    <div class="dialog-footer"><button id="register-device" type="submit" class="primary">Register and continue</button></div>
+  </form>
+</dialog>
 <dialog id="trip-dialog" aria-labelledby="form-title">
 <form id="trip-form">
   <div class="dialog-header"><div><h2 id="form-title">Complete trip</h2><p id="trip-form-intro">Complete trip details after arrival. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>

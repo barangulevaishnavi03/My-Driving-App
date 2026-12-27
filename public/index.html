@@ -14,7 +14,7 @@
 <script defer src="live-routes.js?v=metre2"></script>
 <script defer src="trip-recovery.js?v=1"></script>
 <script defer src="trip-graph.js?v=1"></script>
-<script defer src="app.js?v=breakergraph1"></script>
+<script defer src="app.js?v=breakergraph2"></script>
 </head>
 <body>
 <div class="shell">
@@ -31,7 +31,7 @@
     <div class="sidebar-bottom"><span class="status-dot"></span><span id="storage-label">Databricks · not connected</span><small>Record trips only when parked.</small></div>
   </aside>
   <main>
-    <header class="top"><div><p class="eyebrow" id="page-kicker">YOUR DRIVING OVERVIEW</p><h1 id="page-title">Dashboard</h1></div><button class="primary" id="add-trip">+ New trip</button></header>
+    <header class="top"><div><p class="eyebrow" id="page-kicker">YOUR DRIVING OVERVIEW</p><h1 id="page-title">Dashboard</h1></div></header>
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <section id="dashboard" class="view">
       <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
@@ -198,7 +198,7 @@
 </div>
 <dialog id="trip-dialog" aria-labelledby="form-title">
 <form id="trip-form">
-  <div class="dialog-header"><div><h2 id="form-title">Record a trip</h2><p id="trip-form-intro">Complete trip details after arrival. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>
+  <div class="dialog-header"><div><h2 id="form-title">Complete trip</h2><p id="trip-form-intro">Complete trip details after arrival. Use only while safely parked.</p></div><button class="close-btn" type="button" id="close-dialog" aria-label="Close">×</button></div>
   <div class="form-content">
     <fieldset><legend>Journey</legend><div class="form-grid">
       <label class="full">Route name<input name="routeName" maxlength="120" placeholder="Route name (optional for manual trips)"></label>

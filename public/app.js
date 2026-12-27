@@ -92,7 +92,7 @@ function renderAuth(){
 function render(){
   renderAuth();
   $("storage-label").textContent=connected?"Databricks · connected":"Databricks · not connected";
-  for(const k of ["add-trip","export-csv","backup","import-file","sample","remove-sample"])$(k).disabled=!connected||busy;
+  for(const k of ["export-csv","backup","import-file","sample","remove-sample"])$(k).disabled=!connected||busy;
   renderDashboard();renderTrips();renderAnalysis();renderDashboardTripTiming();
   if(!connected)document.querySelectorAll("button[data-edit],button[data-delete]").forEach(b=>b.disabled=true);
 }
@@ -182,7 +182,6 @@ function renderDashboardTripTiming(){
   $("pause-trip-time").disabled=busy||phase!=="running"||d?.breaks.length>=1000;
   $("resume-trip-time").disabled=busy||phase!=="paused";
   $("end-trip-time").disabled=busy||!d||phase==="stopping"||(phase==="finished"&&!connected);
-  $("add-trip").disabled=!connected||busy||!!d||!!Recovery.pending;
   textIfChanged("end-trip-time",phase==="finished"?"Complete trip details":phase==="stopping"?"Capturing arrival…":"Stop Trip");
   $("discard-trip-time").hidden=!d;$("discard-trip-time").disabled=busy;
   const status=!d?"Ready to start.":phase==="paused"?"Paused · break in progress":phase==="stopping"?"Stopped · capturing arrival":phase==="finished"?"Trip ended · awaiting trip details":"Driving · started "+tripClockLabel(d.start);
@@ -469,7 +468,7 @@ window.addEventListener("beforeunload",e=>{
   if(unsavedStartedTrip()||(dashboardTrip&&Recovery.warning.startsWith("Device checkpoint storage failed"))) { e.preventDefault(); e.returnValue=""; }
 });
 
-function openTrip(trip, fromDashboard=false){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=fromDashboard?"Complete trip":trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");formGeneration++;form.elements.vehicle.value=fromDashboard?"":trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
+function openTrip(trip, fromDashboard=false){if(!trip&&!fromDashboard)return;if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=fromDashboard?"Complete trip":"Edit trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");formGeneration++;form.elements.vehicle.value=fromDashboard?"":trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
 syncDestinationChoice();
 syncVehicleChoice();
 openTripTiming(trip,fromDashboard);dialog.showModal();
@@ -494,7 +493,7 @@ form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidd
   form.elements.roadType.value=form.elements.vehicle.value.toLowerCase()==="train"?"Rail":"Unknown";
 }
 refreshTripTiming(true);const record=A.normalize({...editing,...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
-$("add-trip").onclick=()=>openTrip();$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(!canCloseTrip())e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
+$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(!canCloseTrip())e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.view)navigate(b.dataset.view);if(b.dataset.goto)navigate(b.dataset.goto);if(b.dataset.edit){const t=trips.find(x=>x.id===b.dataset.edit);if(t)openTrip(t);}if(b.dataset.delete){const t=trips.find(x=>x.id===b.dataset.delete);if(t&&confirm("Delete this trip?")){try{await persist(trips.filter(x=>x.id!==t.id));notice("Trip deleted from Databricks.");}catch(error){notice(error.message,true);}}}});
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function csvCell(x){let s=String(x??"");if(/^[\s]*[=+\-@]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}

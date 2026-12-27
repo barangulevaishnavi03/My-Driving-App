@@ -56,7 +56,7 @@ def tables(journal):
     if not re.fullmatch(r"`[A-Za-z_][A-Za-z0-9_]*`\.`[A-Za-z_][A-Za-z0-9_]*`\.`[A-Za-z_][A-Za-z0-9_]*`", journal):
         raise RouteError("Invalid configured journal table.")
     prefix = journal.rsplit(".", 1)[0]
-    return {k: prefix + ".`" + k + "`" for k in ("live_trip_locations", "route_alarms", "alarm_logs")}
+    return {k: prefix + ".`" + k + "`" for k in ("live_trip_locations", "route_alarms", "alarm_logs", "gps_capture_logs")}
 
 def rows_for_route(cur, names, key):
     cur.execute(f"""SELECT alarm_id, alarm_name, latitude, longitude, radius_km
@@ -74,37 +74,61 @@ def view_route(cur, names, key, label):
              "distanceKm":float(r[4]), "capturedAtMs":int(r[5])} for r in cur.fetchall()]
     return {"routeKey":key, "routeName":label, "alarms":alarms, "logs":logs}
 
+def alarm_definition(key, label, item):
+    if not isinstance(item, dict):
+        raise RouteError("Invalid alarm definition.")
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        raise RouteError("Enter an alarm name of up to 80 characters.")
+    name = name.strip()
+    lat = number(item.get("latitude"), -90, 90, "alarm latitude")
+    lon = number(item.get("longitude"), -180, 180, "alarm longitude")
+    radius = number(item.get("radiusKm"), 1, 5, "alarm radius")
+    if radius not in (1, 5):
+        raise RouteError("Alarm radius must be 1 or 5 km.")
+    # Preserve the original deterministic ID, so legacy alarms and retries deduplicate.
+    alarm_id = sha256(json.dumps([key,name,lat,lon,radius], separators=(",",":")).encode()).hexdigest()
+    return (alarm_id,key,label,name,lat,lon,radius)
+
 def add_alarm(cur, names, body):
     key, label = route_identity(body.get("route", ""))
     if key == "unassigned":
         raise RouteError("Enter a named route before adding alarms.")
-    name = body.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
-        raise RouteError("Enter an alarm name of up to 80 characters.")
-    name = name.strip()
-    lat = number(body.get("latitude"), -90, 90, "alarm latitude")
-    lon = number(body.get("longitude"), -180, 180, "alarm longitude")
-    radius = number(body.get("radiusKm"), 1, 5, "alarm radius")
-    if radius not in (1, 5):
-        raise RouteError("Alarm radius must be 1 or 5 km.")
-    # The same submitted definition has the same ID, including after network retries.
-    alarm_id = sha256(json.dumps([key,name,lat,lon,radius], separators=(",",":")).encode()).hexdigest()
-    old = rows_for_route(cur, names, key)
-    if len(old) >= MAX_ALARMS and not any(a["id"] == alarm_id for a in old):
-        raise RouteError("Maximum 100 enabled alarms per route.")
+    # Backward compatible with older APK clients submitting one alarm.
+    items = body.get("alarms") if "alarms" in body else [body]
+    if not isinstance(items,list) or not 1<=len(items)<=40:
+        raise RouteError("Submit 1 to 40 alarm thresholds at a time.")
+    definitions = {}
+    for item in items:
+        row = alarm_definition(key,label,item)
+        definitions[row[0]] = row
+    old = rows_for_route(cur,names,key)
+    if len({a["id"] for a in old} | set(definitions)) > MAX_ALARMS:
+        raise RouteError("Maximum 100 enabled alarms per route. Disable unused alarms first.")
     table = names["route_alarms"]
+    # Validate the entire batch before writing it. One Delta MERGE stores all definitions.
+    selects, args = [], []
+    for row in definitions.values():
+        selects.append("""SELECT CAST(? AS STRING) AS alarm_id, CAST(? AS STRING) AS route_key,
+          CAST(? AS STRING) AS route_name, CAST(? AS STRING) AS alarm_name,
+          CAST(? AS DOUBLE) AS latitude, CAST(? AS DOUBLE) AS longitude,
+          CAST(? AS DOUBLE) AS radius_km""")
+        args.extend(row)
+    source = " UNION ALL ".join(selects)
     cur.execute(f"""MERGE INTO {table} AS target
-      USING (SELECT ? AS alarm_id, ? AS route_key, ? AS route_name, ? AS alarm_name,
-        CAST(? AS DOUBLE) AS latitude, CAST(? AS DOUBLE) AS longitude,
-        CAST(? AS DOUBLE) AS radius_km) AS source
+      USING ({source}) AS source
       ON target.alarm_id=source.alarm_id
       WHEN MATCHED THEN UPDATE SET enabled=true
       WHEN NOT MATCHED THEN INSERT
       (alarm_id,route_key,route_name,alarm_name,latitude,longitude,radius_km,enabled,created_at)
       VALUES (source.alarm_id,source.route_key,source.route_name,source.alarm_name,
-        source.latitude,source.longitude,source.radius_km,true,current_timestamp())""",
-      (alarm_id,key,label,name,lat,lon,radius))
-    return view_route(cur,names,key,label)
+        source.latitude,source.longitude,source.radius_km,true,current_timestamp())""",tuple(args))
+    data=view_route(cur,names,key,label)
+    saved_ids={a["id"] for a in data["alarms"]}
+    if not set(definitions).issubset(saved_ids):
+        raise RouteError("Alarm confirmation incomplete. Refresh the route and retry the same batch if needed.")
+    data["savedAlarmIds"]=sorted(definitions)
+    return data
 
 def disable_alarm(cur, names, body):
     key,label = route_identity(body.get("route",""))
@@ -194,6 +218,54 @@ def save_event(cur, names, body):
             recorded.append(aid)
     return {"locationSaved":sample,"minuteIndex":minute,"recordedAlarmIds":recorded,"rejectedAlarmIds":rejected}
 
+GPS_DIAG_REASONS = {
+    "paused": {"trip_paused"},
+    "missed": {"no_capture_attempt", "gps_timeout", "permission_denied",
+               "gps_unavailable", "low_accuracy", "no_fresh_fix",
+               "capture_interrupted", "queue_full"}
+}
+
+def save_capture_status(cur, names, body):
+    key, label = route_identity(body.get("route",""))
+    tid = identifier(body.get("tripId"), "trip ID")
+    started = body.get("startedAt")
+    observed = body.get("observedAt")
+    start = timestamp(started,"trip start")
+    at = timestamp(observed,"diagnostic time")
+    if at < start:
+        raise RouteError("Diagnostic time precedes trip start.")
+    entries = body.get("minutes")
+    if not isinstance(entries,list) or not 1 <= len(entries) <= 100:
+        raise RouteError("Expected 1 to 100 missing-minute records.")
+    max_index = min(MAX_MINUTES-1, int((at-start).total_seconds()//60)-1)
+    args, selects, seen = [], [], set()
+    for entry in entries:
+        if not isinstance(entry,dict):
+            raise RouteError("Invalid capture diagnostic.")
+        minute, status, reason = (entry.get(k) for k in ("minuteIndex","status","reason"))
+        if type(minute) is not int or not 0 <= minute <= max_index or minute in seen:
+            raise RouteError("Invalid diagnostic minute.")
+        if not isinstance(status,str) or not isinstance(reason,str) or reason not in GPS_DIAG_REASONS.get(status,set()):
+            raise RouteError("Invalid capture diagnostic reason.")
+        seen.add(minute)
+        selects.append("""SELECT CAST(? AS STRING) AS trip_id,
+          CAST(? AS STRING) AS route_key, CAST(? AS STRING) AS route_name,
+          CAST(? AS TIMESTAMP) AS started_at, CAST(? AS BIGINT) AS minute_index,
+          CAST(? AS STRING) AS capture_status, CAST(? AS STRING) AS reason,
+          CAST(? AS TIMESTAMP) AS observed_at""")
+        args.extend((tid,key,label,started,minute,status,reason,observed))
+    source = " UNION ALL ".join(selects)
+    cur.execute(f"""MERGE INTO {names['gps_capture_logs']} AS target
+      USING ({source}) AS source
+      ON target.trip_id=source.trip_id AND target.minute_index=source.minute_index
+      WHEN NOT MATCHED THEN INSERT
+      (trip_id,route_key,route_name,started_at,minute_index,capture_status,reason,observed_at,received_at)
+      VALUES (source.trip_id,source.route_key,source.route_name,source.started_at,
+        source.minute_index,source.capture_status,source.reason,source.observed_at,current_timestamp())""",
+        tuple(args))
+    return {"savedMinutes":sorted(seen)}
+
+
 def handle(method,path,body_reader,connect,journal):
     names=tables(journal)
     url=urlsplit(path)
@@ -202,7 +274,7 @@ def handle(method,path,body_reader,connect,journal):
         key,label=route_identity(q.get("route",[""])[0])
         with connect() as conn, conn.cursor() as cur:
             return view_route(cur,names,key,label)
-    if method!="POST" or url.path not in ("/api/route-alarms","/api/route-alarms/disable","/api/live-route/events"):
+    if method!="POST" or url.path not in ("/api/route-alarms","/api/route-alarms/disable","/api/live-route/events","/api/live-route/capture-status"):
         raise RouteError("Unknown live-route request.")
     body=body_reader()
     # Reject malformed events before obtaining a warehouse connection.
@@ -213,4 +285,6 @@ def handle(method,path,body_reader,connect,journal):
             return add_alarm(cur,names,body)
         if url.path=="/api/route-alarms/disable":
             return disable_alarm(cur,names,body)
+        if url.path=="/api/live-route/capture-status":
+            return save_capture_status(cur,names,body)
         return save_event(cur,names,body)

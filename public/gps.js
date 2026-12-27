@@ -20,7 +20,7 @@
     const p=read();
     $("gps-start-capture").disabled=pending;
     $("gps-start-clear").disabled=!pending&&!p&&!pin.value;
-    $("gps-start-status").textContent=[message,p? p.startLatitude.toFixed(6)+", "+p.startLongitude.toFixed(6)+" · ±"+Math.round(p.startAccuracy)+" m · "+new Date(p.startCapturedAt).toLocaleString():""].filter(Boolean).join(" · ")||"Not captured";
+    $("gps-start-status").textContent=[message,p? "Start location captured · ±"+Math.round(p.startAccuracy)+" m · "+new Date(p.startCapturedAt).toLocaleString():""].filter(Boolean).join(" · ")||"Not captured";
   }
   function write(p){fields.forEach(k=>f(k).value=p?.[k]??"");render();}
   function clearDraft(){try{sessionStorage.removeItem(key);}catch(_){}}

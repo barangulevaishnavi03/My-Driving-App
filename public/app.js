@@ -16,7 +16,7 @@ async function request(path,method="GET",body,access=token){
   if(access)headers.Authorization="Bearer "+access;
   if(body!==undefined)headers["Content-Type"]="application/json";
   const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),path==="pincode"?15000:90000);
+  const timeout=setTimeout(()=>controller.abort(),["pincode","places/search"].includes(path)?15000:90000);
   try{
     const res=await fetch(API_BASE+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:NATIVE_API?"omit":"same-origin",signal:controller.signal});
     let data;try{data=await res.json();}catch(_){throw Error("Render API did not return JSON. Check server deployment.");}
@@ -29,7 +29,7 @@ async function request(path,method="GET",body,access=token){
       const error=Error(data.error||"Server request failed.");error.status=res.status;throw error;
     }
     return data;
-  }catch(e){if(e.name==="AbortError")throw Error("Server timed out. Refresh before retrying a save.");throw e;}
+  }catch(e){if(e.name==="AbortError")throw Error(["pincode","places/search"].includes(path)?"Location lookup timed out. Please retry.":"Server timed out. Refresh before retrying a save.");throw e;}
   finally{clearTimeout(timeout);}
 }
 function requireConnection(){if(!connected)throw Error("Connect or refresh from Databricks in Settings first.");}
@@ -59,7 +59,9 @@ function lookupEndpoint(latitude,longitude){
   const result=placeTail.catch(()=>{}).then(()=>{requireConnection();return request("pincode","POST",{latitude,longitude});});
   placeTail=result.catch(()=>{});
   placeLookups.set(key,result);
-  result.catch(()=>{if(placeLookups.get(key)===result)placeLookups.delete(key);});
+  result.then(data=>{
+    if(!data?.place&&placeLookups.get(key)===result)placeLookups.delete(key);
+  },()=>{if(placeLookups.get(key)===result)placeLookups.delete(key);});
   return result;
 }
 window.DriveAPI={lookupPincode:lookupEndpoint};
@@ -98,7 +100,7 @@ const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURN
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
 // Dashboard GPS tracker with device checkpoint and Databricks recovery.
-let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null,formGeneration=0;
+let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null,formGeneration=0,endpointLookupVersion=0,endpointLookupPending=false;
 const Tracker=window.DriveTripTracker;
 const LiveRoutes=window.DriveLiveRoutes.create({request:(...args)=>request(...args)});
 const Recovery=new window.DriveTripRecovery.Recovery({request:(...args)=>request(...args),connected:()=>connected});
@@ -210,7 +212,7 @@ function renderDashboardTripTiming(){
   $("live-location-detail").hidden=!live;
   if(live){
     const label=phase==="running"?"Latest GPS fix":phase==="paused"?"Last known position (paused)":phase==="finished"||phase==="stopping"?"Last recorded position":"Location";
-    textIfChanged("live-location-detail",label+": "+live.lat.toFixed(6)+", "+live.lon.toFixed(6)+" · ±"+Math.round(live.accuracy)+" m · "+new Date(live.t).toLocaleTimeString());
+    textIfChanged("live-location-detail",label+" · ±"+Math.round(live.accuracy)+" m · "+new Date(live.t).toLocaleTimeString());
     link.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(live.lat+","+live.lon);
     link.hidden=false;
   }else{
@@ -318,7 +320,7 @@ const arrivalKeys=["endLatitude","endLongitude","endAccuracy","endCapturedAt"];
 function renderArrival(){
   const f=form.elements,lat=f.endLatitude.value,lon=f.endLongitude.value,accuracy=f.endAccuracy.value;
   $("arrival-gps-status").textContent=lat!==""&&lon!==""?
-    Number(lat).toFixed(6)+", "+Number(lon).toFixed(6)+" · ±"+Math.round(Number(accuracy))+" m · recorded at "+new Date(f.endCapturedAt.value).toLocaleString():
+     "Arrival location captured · ±"+Math.round(Number(accuracy))+" m · recorded at "+new Date(f.endCapturedAt.value).toLocaleString():
     "No arrival GPS captured. Enter destination PIN manually if known.";
   $("clear-arrival-gps").disabled=lat===""&&lon==="";
 }
@@ -329,41 +331,79 @@ function trackedDistance(tracking){
   if(tracking.estimatedDistanceKm===0&&tracking.gpsGapCount>0)return null;
   return tracking.estimatedDistanceKm;
 }
-function endpointLabel(point){
-  return point&&Number.isFinite(point.lat)&&Number.isFinite(point.lon)?
-    "GPS "+point.lat.toFixed(6)+", "+point.lon.toFixed(6):"Not captured";
-}
 function autoPlace(which,value){
   const f=form.elements,key=which==="start"?"origin":"destination";
   f[key].value=value;$("automatic-"+key+"-value").value=value;
 }
+function placeField(which){
+  return $("automatic-"+(which==="start"?"origin":"destination")+"-value");
+}
+function validPlaceName(value){
+  const name=String(value??"").trim();
+  return !!name&&name.length<=120&&!/^(?:GPS\s+)?[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?$/i.test(name);
+}
+function unresolvedEndpoints(d){
+  return [["start",d?.startPoint],["end",d?.endPoint]].filter(([which])=>!validPlaceName(placeField(which).value));
+}
+function renderPlaceLookupStatus(d,message=""){
+  const unresolved=unresolvedEndpoints(d);
+  const status=$("automatic-place-status"),retry=$("automatic-place-retry-wrap");
+  status.hidden=!message;status.textContent=message;
+  retry.hidden=endpointLookupPending||!unresolved.some(([,p])=>!!p);
+  $("automatic-place-retry").disabled=endpointLookupPending;
+}
 function populateEndpointNames(d,generation){
-  const endpoints=[["start",d.startPoint],["end",d.endPoint]];
-  const current=()=>dialog.open&&finishingDashboardTrip&&dashboardTrip===d&&formGeneration===generation;
-  for(const [which,point] of endpoints)autoPlace(which,endpointLabel(point));
-  const pending=endpoints.filter(([,p])=>p);
-  if(!pending.length){$("automatic-place-status").textContent="No start or arrival GPS was captured.";return;}
-  $("automatic-place-status").textContent="Looking up captured locations. GPS coordinates are retained if a place name is unavailable.";
-  let unresolved=0;
-  Promise.all(pending.map(async([which,point])=>{
+  const version=++endpointLookupVersion;
+  const current=()=>dialog.open&&finishingDashboardTrip&&dashboardTrip===d&&formGeneration===generation&&version===endpointLookupVersion;
+  const pending=unresolvedEndpoints(d).filter(([,p])=>!!p);
+  if(!pending.length){
+    endpointLookupPending=false;
+    renderPlaceLookupStatus(d,unresolvedEndpoints(d).length?"Enter the location name for any endpoint without GPS.":"");return Promise.resolve();
+  }
+  endpointLookupPending=true;renderPlaceLookupStatus(d,"Looking up location names…");
+  const errors=[];
+  return Promise.all(pending.map(async([which,point])=>{
     try{
       const result=await lookupEndpoint(point.lat,point.lon);
       if(!current())return;
-      if(typeof result?.place==="string"&&result.place.trim())autoPlace(which,result.place.trim().slice(0,120));else unresolved++;
+      // Never overwrite a name the user entered while the lookup was running.
+      if(!validPlaceName(placeField(which).value)&&validPlaceName(result?.place))autoPlace(which,result.place.trim());
       if(typeof result?.pincode==="string"&&/^[1-9][0-9]{5}$/.test(result.pincode))form.elements[which+"Pincode"].value=result.pincode;
-    }catch(_){if(current())unresolved++;}
+    }catch(error){if(current())errors.push(error.message);}
   })).then(()=>{
-    if(current())$("automatic-place-status").textContent=unresolved?"Place lookup unavailable for "+unresolved+" location(s); captured GPS coordinates retained.":pending.length<2?"Available GPS place resolved. Other endpoint was not captured.":"Places taken from captured departure and arrival GPS.";
+    if(!current())return;
+    endpointLookupPending=false;
+    const unresolved=unresolvedEndpoints(d);
+    if(!unresolved.length){renderPlaceLookupStatus(d);return;}
+    const message=unresolved.some(([,p])=>!!p)?"Location name lookup unavailable. Enter the name or retry."+(errors.length?" "+errors[0]:""):"Enter the location name for any endpoint without GPS.";
+    renderPlaceLookupStatus(d,message);
   });
 }
+for(const [which,key] of [["start","origin"],["end","destination"]]){
+  placeField(which).addEventListener("input",()=>{
+    const value=placeField(which).value;form.elements[key].value=value;
+    if(finishingDashboardTrip&&!endpointLookupPending){
+      const d=dashboardTrip;
+      renderPlaceLookupStatus(d,unresolvedEndpoints(d).length?"Enter the missing location name or retry lookup.":"");
+    }
+  });
+}
+$("automatic-place-retry").addEventListener("click",()=>{
+  if(finishingDashboardTrip&&dashboardTrip&&!endpointLookupPending)void populateEndpointNames(dashboardTrip,formGeneration);
+});
 function setTripFormMode(automatic){
   const f=form.elements;
   for(const id of ["manual-origin","manual-destination","manual-road-type","manual-odometer-start","manual-odometer-end","gps-capture","arrival-gps"])$(id).hidden=automatic;
-  for(const id of ["automatic-origin","automatic-destination","automatic-place-status"])$(id).hidden=!automatic;
+  for(const id of ["automatic-origin","automatic-destination"])$(id).hidden=!automatic;
+  $("automatic-place-status").hidden=true;$("automatic-place-retry-wrap").hidden=true;
+  for(const id of ["automatic-origin-value","automatic-destination-value"]){
+    $(id).disabled=!automatic;$(id).required=automatic;
+  }
   $("origin-choice").disabled=automatic;
   for(const checkbox of $("destination-options").querySelectorAll("input")){
     checkbox.disabled=automatic;if(automatic)checkbox.setCustomValidity("");
   }
+  if(!automatic){endpointLookupVersion++;endpointLookupPending=false;}
   if(automatic){
     f.origin.required=false;f.destination.required=false;
     $("custom-origin").hidden=true;$("custom-destination").hidden=true;
@@ -390,8 +430,10 @@ function openTripTiming(trip,fromDashboard=false){
     const measured=trackedDistance(formTracking);
     f.distance.value=measured===null?"":String(measured);
     f.routeName.value=LiveRoutes.session?.routeName||LiveRoutes.session?.route||Recovery.current?.route||"";
-    // Initialize even before geocoding returns, preserving actual direction.
-    autoPlace("start",endpointLabel(d.startPoint));autoPlace("end",endpointLabel(d.endPoint));
+    // Names are looked up after the form opens. The captured coordinates stay
+    // in hidden data fields and are never substituted into the name fields.
+    endpointLookupVersion++;endpointLookupPending=false;
+    autoPlace("start","");autoPlace("end","");
   }else{
     formTracking=trip?.tracking?A.normalizeTracking(trip.tracking):null;
     window.DriveGPS.open(trip);
@@ -442,6 +484,11 @@ form.elements.odometerStart.addEventListener("input",calcDistance);form.elements
 form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{if(finishingDashboardTrip){
   if(!dashboardTrip||dashboardTrip.phase!=="finished"||!formTracking)throw Error("Recorded trip is unavailable. Return to the dashboard and reopen trip details.");
   if(!form.elements.routeName.value.trim())throw Error("Recorded route is unavailable. Return to the dashboard and reopen trip details.");
+  for(const [which,key] of [["start","origin"],["end","destination"]]){
+    const name=placeField(which).value.trim();
+    if(!validPlaceName(name))throw Error("Enter a location name for "+key+" (not latitude/longitude).");
+    form.elements[key].value=name;
+  }
   form.elements.roadType.value=form.elements.vehicle.value.toLowerCase()==="train"?"Rail":"Unknown";
 }
 refreshTripTiming(true);const record=A.normalize({...editing,...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});

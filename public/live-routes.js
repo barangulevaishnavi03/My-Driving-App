@@ -31,9 +31,9 @@ function alarmRows(rows){
   const entries=new Map();
   for(const row of rows){
     const name=typeof row.name==="string"?row.name.trim():"";
-    if(!name||name.length>80||!Number.isFinite(row.latitude)||Math.abs(row.latitude)>90||
+    if(!name||name.length>200||!Number.isFinite(row.latitude)||Math.abs(row.latitude)>90||
        !Number.isFinite(row.longitude)||Math.abs(row.longitude)>180||!["1","5","both"].includes(row.radius))
-      throw Error("Enter an alarm name, valid decimal coordinates and a trigger radius.");
+      throw Error("Select a valid location and trigger radius.");
     const radii=row.radius==="both"?[5,1]:[Number(row.radius)];
     for(const radiusKm of radii){
       const entry={name,latitude:row.latitude,longitude:row.longitude,radiusKm};
@@ -51,16 +51,21 @@ class LiveRoutes{
   constructor({request,now=()=>Date.now(),timer=true,sound=null}){
     this.sound=sound||(root.DriveAlarmSound?new root.DriveAlarmSound.AlarmSound():null);
     this.lastAlert=null;this.lastTrackerPhase=null;
+    this.places=[];this.selectedPlace=null;this.placeSearchVersion=0;this.searchingPlaces=false;this.placeStatus="";
     this.request=request;this.now=now;this.connected=false;this.busy=false;this.working=false;
     this.config=null;this.session=null;this.tracker=null;this.queue=[];this.logs=[];this.sending=false;
     this.alarmRevision=0;this.refreshingAlarms=false;this.nextAlarmRefresh=0;
     this.retryAt=0;this.error="";this.missed=0;this.restoreQueue();this.configMessage="Load a named route to enable its GPS alarms.";
     if(root.document){
       $("route-name-input").addEventListener("input",()=>{
-        this.config=null;this.configMessage=$("route-name-input").value.trim()?"Load this route before starting.":"Route name is mandatory.";
+        this.config=null;this.resetPlaceSearch(true);this.configMessage=$("route-name-input").value.trim()?"Load this route before starting.":"Route name is mandatory.";
         this.renderDefinitions();this.renderLogs();this.renderControls();
       });
       $("route-load").addEventListener("click",()=>void this.loadRoute());
+      $("route-place-query").addEventListener("input",()=>{this.resetPlaceSearch(false);this.renderControls();});
+      $("route-place-query").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();void this.searchPlaces();}});
+      $("route-place-search").addEventListener("click",()=>void this.searchPlaces());
+      $("route-place-results").addEventListener("change",()=>this.choosePlace($("route-place-results").value));
       $("route-add-alarm").addEventListener("click",()=>void this.addAlarm());
       this.renderSound();
       $("route-retry").addEventListener("click",()=>{this.retryAt=0;void this.flush();});
@@ -73,7 +78,7 @@ class LiveRoutes{
     const wasConnected=this.connected,previousTracker=this.tracker;
     this.tracker=tracker;this.connected=!!connected;this.busy=!!busy;
     if(wasConnected&&!connected&&!tracker){
-      this.config=null;this.logs=this.logs.filter(x=>x.state==="pending");
+      this.config=null;this.resetPlaceSearch(true);this.logs=this.logs.filter(x=>x.state==="pending");
       this.configMessage="Reconnect and load the route.";
       this.renderDefinitions();this.renderLogs();
     }
@@ -93,8 +98,7 @@ class LiveRoutes{
     $("route-name-input").disabled=!canEdit;
     $("route-load").disabled=active?(!this.connected||this.busy||this.working||this.refreshingAlarms):(!canEdit||!$("route-name-input").value.trim());
     text($("route-load"),active?"Refresh route alarms":"Load route alarms");
-    for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon","route-alarm-radius","route-add-alarm"])
-      $(id).disabled=!canManage;
+    this.renderPlaceControls(canManage);
     for(const b of $("route-alarms-list").querySelectorAll("button"))b.disabled=!canManage;
     this.renderSound();
     $("route-retry").hidden=!this.queue.length;
@@ -394,6 +398,7 @@ class LiveRoutes{
       !Array.isArray(data.alarms)||!Array.isArray(data.logs))throw Error("Unexpected route configuration.");
     const active=this.activeAlarmSession();
     if(active&&data.routeKey!==active.routeKey)throw Error("The active route cannot be changed.");
+    if(this.config&&this.config.routeKey!==data.routeKey)this.resetPlaceSearch(true);
     this.config=data;
     if(this.hasUI())$("route-name-input").value=data.routeName;
     if(active)active.alarms=data.alarms.map(a=>({...a}));
@@ -438,15 +443,68 @@ class LiveRoutes{
     this.renderSound();
     return ready;
   }
+  resetPlaceSearch(clearQuery=false){
+    this.placeSearchVersion++;this.places=[];this.selectedPlace=null;this.searchingPlaces=false;this.placeStatus="";
+    if(this.hasUI()){
+      if(clearQuery)$("route-place-query").value="";
+      const select=$("route-place-results"),option=node("option","Select location");option.value="";
+      select.replaceChildren(option);select.value="";
+    }
+  }
+  renderPlaceControls(canManage){
+    if(!this.hasUI())return;
+    $("route-place-query").disabled=!canManage;
+    $("route-place-search").disabled=!canManage||this.searchingPlaces||$("route-place-query").value.trim().length<2;
+    text($("route-place-search"),this.searchingPlaces?"Searching…":"Search location");
+    $("route-place-results-wrap").hidden=!this.places.length;
+    $("route-place-results").disabled=!canManage||this.searchingPlaces;
+    $("route-alarm-radius").disabled=!canManage;
+    const chosen=this.selectedPlace;
+    $("route-add-alarm").disabled=!canManage||!chosen||this.searchingPlaces;
+    $("route-place-status").hidden=!this.placeStatus;text($("route-place-status"),this.placeStatus);
+    $("route-place-confirmation").hidden=!chosen;
+    if(chosen){
+      text($("route-place-selected"),chosen.name);
+      $("route-place-map").href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(chosen.latitude+","+chosen.longitude);
+    }else $("route-place-map").removeAttribute("href");
+  }
+  async searchPlaces(){
+    if(!this.canManageAlarms()||this.searchingPlaces)return;
+    const query=$("route-place-query").value.trim();
+    if(query.length<2)return;
+    this.resetPlaceSearch(false);
+    const version=this.placeSearchVersion,key=this.config?.routeKey;
+    const current=()=>this.placeSearchVersion===version&&this.config?.routeKey===key&&this.connected&&$("route-place-query").value.trim()===query;
+    this.searchingPlaces=true;this.placeStatus="Searching for matching locations…";this.renderControls();
+    try{
+      const data=await this.request("places/search","POST",{query});
+      if(!current())return;
+      if(!Array.isArray(data?.results))throw Error("Unexpected search response. Refresh the app after deployment.");
+      this.places=data.results.slice(0,6).filter(p=>p&&typeof p.name==="string"&&p.name.trim()&&p.name.length<=200&&Number.isFinite(p.latitude)&&Math.abs(p.latitude)<=90&&Number.isFinite(p.longitude)&&Math.abs(p.longitude)<=180);
+      const select=$("route-place-results");
+      for(const [i,place] of this.places.entries()){const option=node("option",place.name);option.value=String(i);select.append(option);}
+      select.value="";
+      this.placeStatus=this.places.length?"":"No matching locations. Try adding the city, state or nearby landmark.";
+    }catch(e){if(current())this.placeStatus="Location search failed: "+e.message;}
+    finally{
+      if(this.placeSearchVersion===version){this.searchingPlaces=false;this.renderControls();}
+    }
+  }
+  choosePlace(value){
+    if(!this.canManageAlarms()||this.searchingPlaces)return;
+    const i=/^\d+$/.test(value)?Number(value):-1;
+    this.selectedPlace=this.places[i]||null;
+    this.placeStatus="";this.renderControls();
+  }
   readAlarmRow(){
-    const name=$("route-alarm-name").value.trim(),lat=$("route-alarm-lat").value.trim(),lon=$("route-alarm-lon").value.trim();
-    if(!lat||!lon)throw Error("Enter latitude and longitude.");
-    const row={name,latitude:Number(lat),longitude:Number(lon),radius:$("route-alarm-radius").value};
+    const place=this.selectedPlace;
+    if(!place)throw Error("Search for a place and select the correct location first.");
+    const row={name:place.name,latitude:place.latitude,longitude:place.longitude,radius:$("route-alarm-radius").value};
     alarmRows([row]);
     return row;
   }
   clearAlarmForm(){
-    for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon"])$(id).value="";
+    this.resetPlaceSearch(true);
   }
   async saveBatch(rows,onSuccess){
     if(!this.canManageAlarms())return false;
@@ -466,8 +524,8 @@ class LiveRoutes{
   }
   async addAlarm(){
     if(!this.canManageAlarms())return;
-    try{await this.saveBatch([this.readAlarmRow()],()=>this.clearAlarmForm());}
-    catch(e){this.configMessage=e.message;this.renderControls();}
+    try{const saved=await this.saveBatch([this.readAlarmRow()],()=>this.clearAlarmForm());if(!saved){this.placeStatus=this.configMessage;this.renderControls();}}
+    catch(e){this.placeStatus=e.message;this.renderControls();}
   }
   async disableAlarm(id){
     if(!this.canManageAlarms())return;
@@ -484,7 +542,11 @@ class LiveRoutes{
     if(!alarms.length){list.append(node("p","No enabled alarms for this route.","hint"));return;}
     for(const a of alarms){
       const row=node("div",undefined,"route"),description=node("div");
-      description.append(node("strong",a.name+" · "+a.radiusKm+" km"),node("p",a.latitude.toFixed(6)+", "+a.longitude.toFixed(6)));
+      const map=node("a","View location in Google Maps","text-btn");
+      map.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(a.latitude+","+a.longitude);
+      map.target="_blank";map.rel="noopener noreferrer";
+      const location=node("p");location.append(map);
+      description.append(node("strong",a.name+" · "+a.radiusKm+" km"),location);
       const button=node("button","Disable","secondary");button.type="button";
       button.addEventListener("click",()=>void this.disableAlarm(a.id));
       row.append(description,button);list.append(row);

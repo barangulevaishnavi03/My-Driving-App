@@ -78,8 +78,8 @@ def alarm_definition(key, label, item):
     if not isinstance(item, dict):
         raise RouteError("Invalid alarm definition.")
     name = item.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
-        raise RouteError("Enter an alarm name of up to 80 characters.")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+        raise RouteError("Enter a location name of up to 200 characters.")
     name = name.strip()
     lat = number(item.get("latitude"), -90, 90, "alarm latitude")
     lon = number(item.get("longitude"), -180, 180, "alarm longitude")

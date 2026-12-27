@@ -4,6 +4,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from threading import Lock
 import argparse
 import hmac
@@ -239,36 +240,89 @@ def write_journal(revision,trips):
             if rev!=revision+1 or actual!=payload: return None
     return {"revision":rev}
 
-# Keep requests to geocoding bounded; no background/continuous lookups.
+# One authenticated, server-side Geoapify connection for named-place search
+# and reverse geocoding. Keep the API key off the client and limit concurrency.
 pin_lock=Lock()
+def geocode(path,params):
+    key=os.environ.get("GEOAPIFY_API_KEY","").strip()
+    if not key: raise Unavailable("Location lookup is not configured. Check GEOAPIFY_API_KEY in Render.")
+    url="https://api.geoapify.com/v1/geocode/"+path+"?"+urlencode({**params,"format":"json","lang":"en","apiKey":key})
+    if not pin_lock.acquire(timeout=2):raise Unavailable("Location lookup is busy. Please retry.")
+    try:
+        with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/3.0"}),timeout=8) as response:
+            result=json.loads(response.read(512*1024))
+        if not isinstance(result,dict):raise Unavailable("Location provider returned an unexpected response.")
+        rows=result.get("results")
+        # Accept GeoJSON too if a proxy/provider returns that format.
+        if rows is None and isinstance(result.get("features"),list):
+            rows=[]
+            for feature in result["features"]:
+                if not isinstance(feature,dict) or not isinstance(feature.get("properties"),dict):continue
+                row=dict(feature["properties"])
+                geometry=feature.get("geometry") or {}
+                coords=geometry.get("coordinates")
+                if geometry.get("type")=="Point" and isinstance(coords,list) and len(coords)>=2:
+                    row.setdefault("lon",coords[0]);row.setdefault("lat",coords[1])
+                rows.append(row)
+        if not isinstance(rows,list):raise Unavailable("Location provider returned an unexpected response.")
+        return [row for row in rows if isinstance(row,dict)]
+    except HTTPError as exc:
+        if exc.code in (401,403):raise Unavailable("Location provider rejected the API key. Check its Geoapify project and restrictions in Render.") from None
+        if exc.code==429:raise Unavailable("Location lookup quota reached. Retry later or check your Geoapify plan.") from None
+        raise Unavailable("Location provider is unavailable. Retry later.") from None
+    except (URLError,TimeoutError,OSError,json.JSONDecodeError,UnicodeDecodeError):
+        raise Unavailable("Location lookup timed out or is unavailable. Retry later.") from None
+    finally:pin_lock.release()
+
+def cleaned(value):
+    return " ".join(value.split()) if isinstance(value,str) else ""
+
+def place_label(row,limit=120):
+    # Include the real result's name plus its formatted address when possible.
+    name=cleaned(row.get("name"))
+    address=cleaned(row.get("formatted"))
+    if not address:
+        parts=[]
+        for fields in (("address_line1","street"),("suburb","district","neighbourhood"),("city","town","village","municipality","county"),("state",),("country",)):
+            for field in fields:
+                value=cleaned(row.get(field))
+                if value:
+                    if value.casefold() not in [part.casefold() for part in parts]:parts.append(value)
+                    break
+        address=", ".join(parts)
+    value=name+", "+address if name and address and name.casefold() not in address.casefold() else address or name
+    return value[:limit].strip(" ,") or None
+
 def lookup_pincode(lat,lon):
     validate_coords(lat,lon)
-    key=os.environ.get("GEOAPIFY_API_KEY","")
-    if not key: raise Unavailable("Automatic location lookup is not configured.")
-    url="https://api.geoapify.com/v1/geocode/reverse?"+urlencode({"lat":lat,"lon":lon,"format":"json","limit":1,"apiKey":key})
-    if not pin_lock.acquire(blocking=False): raise Unavailable("Location lookup is busy. Try again.")
-    try:
-        with urlopen(Request(url,headers={"Accept":"application/json","User-Agent":"MyDrivingApp/2.0"}),timeout=8) as response:
-            result=json.loads(response.read(256*1024))
-        for row in result.get("results",[]):
-            if not isinstance(row,dict): continue
-            pin=str(row.get("postcode","")).strip()
-            pin=pin if str(row.get("country_code","")).lower()=="in" and re.fullmatch(r"[1-9][0-9]{5}",pin) else None
-            # Return a readable locality, not a guessed direction from a route name.
-            parts=[]
-            for fields in (("suburb","district","neighbourhood"),("city","town","village","municipality","county"),("state",)):
-                for field in fields:
-                    value=row.get(field)
-                    if isinstance(value,str) and value.strip():
-                        value=" ".join(value.split())
-                        if value.casefold() not in [part.casefold() for part in parts]: parts.append(value)
-                        break
-            place=", ".join(parts) or (" ".join(row["formatted"].split()) if isinstance(row.get("formatted"),str) else "")
-            return {"pincode":pin,"place":place[:120] or None}
-        return {"pincode":None,"place":None}
-    except Exception:
-        raise Unavailable("Automatic location lookup unavailable.") from None
-    finally: pin_lock.release()
+    rows=geocode("reverse",{"lat":lat,"lon":lon,"limit":3})
+    pin=None
+    for row in rows:
+        candidate=cleaned(row.get("postcode"))
+        if cleaned(row.get("country_code")).lower()=="in" and re.fullmatch(r"[1-9][0-9]{5}",candidate):pin=candidate;break
+    for row in rows:
+        place=place_label(row)
+        if place:return {"pincode":pin,"place":place}
+    return {"pincode":pin,"place":None}
+
+def search_places(query):
+    if not isinstance(query,str):raise Invalid("Enter a location or stop name.")
+    query=cleaned(query)
+    if not 2<=len(query)<=200:raise Invalid("Enter a location or stop name of 2 to 200 characters.")
+    rows=geocode("search",{"text":query,"limit":6,"bias":"countrycode:in"})
+    results=[];seen=set()
+    for row in rows:
+        lat,lon=row.get("lat"),row.get("lon")
+        try:validate_coords(lat,lon)
+        except Invalid:continue
+        name=place_label(row,200)
+        if not name:continue
+        marker=(name.casefold(),lat,lon)
+        if marker in seen:continue
+        seen.add(marker)
+        results.append({"name":name,"latitude":lat,"longitude":lon})
+        if len(results)>=6:break
+    return {"results":results}
 
 def allowed_origins():
     return {os.getenv("DRIVING_ORIGIN",RENDER_ORIGIN).rstrip("/"),RENDER_ORIGIN,"https://localhost"}
@@ -396,6 +450,8 @@ class Handler(SimpleHTTPRequestHandler):
             elif route=="/api/pincode" and method=="POST":
                 data=self.read_body()
                 self.json_response(200,lookup_pincode(data.get("latitude"),data.get("longitude")))
+            elif route=="/api/places/search" and method=="POST":
+                self.json_response(200,search_places(self.read_body().get("query")))
             elif route=="/api/active-trip":
                 import active_trips
                 from live_routes import RouteError

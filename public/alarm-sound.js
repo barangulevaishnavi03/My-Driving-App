@@ -1,4 +1,4 @@
-/* Required, short notification pulses; no in-app mute. The device's actual
+/* Required, short original musical alarm chimes; no in-app mute. The device's actual
    audio availability and media volume remain under OS/browser control. */
 (function(root){
 "use strict";
@@ -106,20 +106,26 @@ class AlarmSound {
     this.stop();
     try{
       const ctx=this.context,start=ctx.currentTime+0.025;
-      const durations=urgent?[0.14,0.14,0.20]:[0.22,0.22];
+      // Short, original melodic chimes generated locally with Web Audio.
+      // Each tuple contains frequency (Hz), duration (s), gap (s).
+      // The nearby alert uses a quicker, higher-register variation.
+      const notes=urgent
+        ? [[659.25,0.17,0.035],[880,0.17,0.035],[739.99,0.20,0.09],[987.77,0.20,0.035],[880,0.42,0]]
+        : [[493.88,0.23,0.04],[659.25,0.23,0.05],[554.37,0.25,0.05],[739.99,0.44,0]];
       let offset=0;
-      for(const duration of durations){
+      for(const [frequency,duration,gap] of notes){
         const osc=ctx.createOscillator(),gain=ctx.createGain();
-        osc.type="sine";osc.frequency.setValueAtTime(urgent?880:660,start+offset);
-        gain.gain.setValueAtTime(0,start+offset);
-        gain.gain.linearRampToValueAtTime(0.16,start+offset+0.018);
-        gain.gain.setValueAtTime(0.16,start+offset+duration-0.025);
-        gain.gain.linearRampToValueAtTime(0,start+offset+duration);
+        const at=start+offset,volume=urgent?0.18:0.15;
+        osc.type="triangle";osc.frequency.setValueAtTime(frequency,at);
+        gain.gain.setValueAtTime(0,at);
+        gain.gain.linearRampToValueAtTime(volume,at+0.018);
+        gain.gain.linearRampToValueAtTime(volume*0.40,at+duration*0.65);
+        gain.gain.linearRampToValueAtTime(0,at+duration);
         osc.connect(gain);gain.connect(ctx.destination);
         osc.onended=()=>{this.scheduled=this.scheduled.filter(x=>x!==osc);try{osc.disconnect();gain.disconnect();}catch(_){}};
         this.scheduled.push(osc);
-        osc.start(start+offset);osc.stop(start+offset+duration);
-        offset+=duration+0.10;
+        osc.start(at);osc.stop(at+duration);
+        offset+=duration+gap;
       }
       return true;
     }catch(_){this.stop();this.message="Alarm audio could not play. Check device audio while safely parked.";return false;}
@@ -130,7 +136,7 @@ class AlarmSound {
     if(!hits?.length)return Promise.resolve(false);
     // Notification failure/permission denial never blocks audio or database logging.
     try{void Promise.resolve(this.notifications?.show(hits)).catch(()=>{});}catch(_){}
-    const urgent=hits.some(h=>h.alarm.radiusKm<=0.2||h.alarm.radiusKm===1);
+    const urgent=hits.some(h=>h.alarm.radiusKm<=0.2);
     if(this.ready)return Promise.resolve(this.pulse(urgent));
     // Previously unlocked audio may resume without another gesture. Combine
     // simultaneous pending alerts; never replay after the trip is paused/stopped.

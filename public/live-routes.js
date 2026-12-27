@@ -34,14 +34,15 @@ function alarmRows(rows){
   for(const row of rows){
     const name=typeof row.name==="string"?row.name.trim():"";
     if(!name||name.length>200||!Number.isFinite(row.latitude)||Math.abs(row.latitude)>90||
-       !Number.isFinite(row.longitude)||Math.abs(row.longitude)>180||!["100","200","500","1000","both"].includes(row.radius))
+       !Number.isFinite(row.longitude)||Math.abs(row.longitude)>180||!["100","200","500","1000","all","both"].includes(row.radius))
       throw Error("Select a valid location and trigger radius.");
-    const radii=row.radius==="both"?[0.5,0.2]:[Number(row.radius)/1000];
+    const radii=row.radius==="all"?[0.1,0.2,0.5,1]:row.radius==="both"?[0.5,0.2]:[Number(row.radius)/1000];
     for(const radiusKm of radii){
       const entry={name,latitude:row.latitude,longitude:row.longitude,radiusKm};
       entries.set(JSON.stringify(entry),entry);
     }
   }
+  if(entries.size>40)throw Error("Submit a maximum of 40 alarm thresholds at a time.");
   return [...entries.values()];
 }
 const text=(el,s)=>{if(el.textContent!==s)el.textContent=s;};

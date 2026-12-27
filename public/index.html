@@ -10,8 +10,8 @@
 <script defer src="analytics.js?v=tripform1"></script>
 <script defer src="gps.js?v=places1"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
-<script defer src="alarm-sound.js?v=metre2"></script>
-<script defer src="live-routes.js?v=metre3"></script>
+<script defer src="alarm-sound.js?v=chime1"></script>
+<script defer src="live-routes.js?v=metre4"></script>
 <script defer src="trip-recovery.js?v=1"></script>
 <script defer src="trip-graph.js?v=2"></script>
 <script defer src="app.js?v=breakergraph2"></script>
@@ -85,7 +85,7 @@
                 <div class="full" id="route-place-results-wrap" hidden><strong>Suggested locations</strong><div id="route-place-results" style="display:grid;gap:6px;margin-top:8px"></div></div>
                 <p class="hint full" id="route-place-status" role="status" hidden></p>
                 <div class="full" id="route-place-confirmation" hidden><strong id="route-place-selected"></strong><p id="route-place-distance" class="hint"></p><p><a class="text-btn" id="route-place-map" target="_blank" rel="noopener noreferrer">Verify location in Google Maps</a></p></div>
-                <label>Trigger radius<select id="route-alarm-radius"><option value="100">100 m</option><option value="200">200 m</option><option value="500" selected>500 m</option><option value="1000">1 km</option></select></label>
+                <label>Trigger radius<select id="route-alarm-radius"><option value="100">100 m</option><option value="200">200 m</option><option value="500" selected>500 m</option><option value="1000">1 km</option><option value="all">All distances (100 m, 200 m, 500 m, 1 km)</option></select></label>
                 <div class="button-row full">
                   <button id="route-add-alarm" type="button" class="primary">Add alarm now</button>
                 </div>

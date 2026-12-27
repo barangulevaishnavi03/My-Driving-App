@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 import json
 import re
 
-MAX_ALARMS = 100
+MAX_ALARMS = 500
+ALARM_LOG_BATCH = 40
 MAX_MINUTES = 14 * 24 * 60
 WRITE_LOCK = Lock()  # Serializes this Render process's idempotent writes.
 
@@ -104,7 +105,7 @@ def add_alarm(cur, names, body):
         definitions[row[0]] = row
     old = rows_for_route(cur,names,key)
     if len({a["id"] for a in old} | set(definitions)) > MAX_ALARMS:
-        raise RouteError("Maximum 100 enabled alarms per route. Disable unused alarms first.")
+        raise RouteError(f"Maximum {MAX_ALARMS} enabled alarms per route. Disable unused alarms first.")
     table = names["route_alarms"]
     # Validate the entire batch before writing it. One Delta MERGE stores all definitions.
     selects, args = [], []
@@ -189,22 +190,32 @@ def save_event(cur, names, body):
           WHERE trip_id=? AND route_key=? AND alarm_id IN ({placeholders})""", (tid,key,*ids))
         existing={r[0] for r in cur.fetchall()}
         definitions={a["id"]:a for a in rows_for_route(cur,names,key)}
+        pending = []
         for aid in ids:
             if aid in existing:
-                recorded.append(aid); continue
+                continue
             alarm=definitions.get(aid)
             if not alarm or accuracy>50:
                 rejected.append(aid);continue
             distance=km_between(lat,lon,alarm["latitude"],alarm["longitude"])
             if distance>alarm["radiusKm"]+1e-8:
                 rejected.append(aid);continue
+            pending.append((tid,aid,key,label,alarm["name"],alarm["radiusKm"],distance,
+                            at,lat,lon,accuracy,alarm["latitude"],alarm["longitude"]))
+        # A dense group of breaker alarms can all trigger on one GPS fix.
+        # Batch the same idempotent MERGE rather than sending one SQL call per alarm.
+        select = """SELECT CAST(? AS STRING) AS trip_id, CAST(? AS STRING) AS alarm_id,
+            CAST(? AS STRING) AS route_key, CAST(? AS STRING) AS route_name,
+            CAST(? AS STRING) AS alarm_name, CAST(? AS DOUBLE) AS radius_km,
+            CAST(? AS DOUBLE) AS distance_km, CAST(? AS TIMESTAMP) AS captured_at,
+            CAST(? AS DOUBLE) AS latitude, CAST(? AS DOUBLE) AS longitude,
+            CAST(? AS DOUBLE) AS accuracy_m, CAST(? AS DOUBLE) AS alarm_latitude,
+            CAST(? AS DOUBLE) AS alarm_longitude"""
+        for offset in range(0,len(pending),ALARM_LOG_BATCH):
+            batch=pending[offset:offset+ALARM_LOG_BATCH]
+            source=" UNION ALL ".join([select]*len(batch))
             cur.execute(f"""MERGE INTO {names['alarm_logs']} AS target
-              USING (SELECT ? AS trip_id, ? AS alarm_id, ? AS route_key,
-                ? AS route_name, ? AS alarm_name, CAST(? AS DOUBLE) AS radius_km,
-                CAST(? AS DOUBLE) AS distance_km, CAST(? AS TIMESTAMP) AS captured_at,
-                CAST(? AS DOUBLE) AS latitude, CAST(? AS DOUBLE) AS longitude,
-                CAST(? AS DOUBLE) AS accuracy_m, CAST(? AS DOUBLE) AS alarm_latitude,
-                CAST(? AS DOUBLE) AS alarm_longitude) AS source
+              USING ({source}) AS source
               ON target.trip_id=source.trip_id AND target.alarm_id=source.alarm_id
               WHEN NOT MATCHED THEN INSERT
               (trip_id,alarm_id,route_key,route_name,alarm_name,radius_km,distance_km,
@@ -213,9 +224,16 @@ def save_event(cur, names, body):
               source.alarm_name,source.radius_km,source.distance_km,source.captured_at,
               source.latitude,source.longitude,source.accuracy_m,source.alarm_latitude,
               source.alarm_longitude,current_timestamp())""",
-              (tid,aid,key,label,alarm["name"],alarm["radiusKm"],distance,at,lat,lon,
-               accuracy,alarm["latitude"],alarm["longitude"]))
-            recorded.append(aid)
+              tuple(value for row in batch for value in row))
+        if pending:
+            # Only acknowledge events confirmed in Databricks. If a write or
+            # confirmation fails, the existing retry mechanism safely retries it.
+            cur.execute(f"""SELECT alarm_id FROM {names['alarm_logs']}
+              WHERE trip_id=? AND route_key=? AND alarm_id IN ({placeholders})""", (tid,key,*ids))
+            existing={r[0] for r in cur.fetchall()}
+            if not {row[1] for row in pending}.issubset(existing):
+                raise RouteError("Alarm log confirmation incomplete. Retry the event.")
+        recorded=[aid for aid in ids if aid in existing and aid not in rejected]
     return {"locationSaved":sample,"minuteIndex":minute,"recordedAlarmIds":recorded,"rejectedAlarmIds":rejected}
 
 GPS_DIAG_REASONS = {

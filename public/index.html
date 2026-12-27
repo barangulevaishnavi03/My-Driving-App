@@ -10,7 +10,8 @@
 <script defer src="analytics.js?v=livegps1"></script>
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
-<script defer src="live-routes.js?v=recovery1"></script>
+<script defer src="alarm-sound.js?v=1"></script>
+<script defer src="live-routes.js?v=bulk-alarms1"></script>
 <script defer src="trip-recovery.js?v=1"></script>
 <script defer src="app.js?v=recovery1"></script>
 </head>
@@ -64,18 +65,39 @@
           <p class="hint" id="route-config-status" role="status">Load a named route to enable its GPS alarms.</p>
           <p class="hint" id="route-upload-status" role="status">GPS points will be saved during an active trip.</p>
           <button id="route-retry" type="button" class="secondary" disabled style="margin-top:8px">Retry pending uploads</button>
+          <div style="margin-top:12px">
+            <div class="button-row">
+              <button id="route-sound-toggle" type="button" class="secondary">Enable alarm sound</button>
+              <button id="route-sound-test" type="button" class="secondary">Test sound</button>
+            </div>
+            <p id="route-sound-status" class="hint" role="status">Enable and test while safely parked. Sound plays only while audio is available.</p>
+            <p id="route-sound-event" class="info" role="status" hidden></p>
+          </div>
           <div id="route-data" hidden>
             <p id="route-alarm-notice" class="info" role="status" hidden style="margin:12px 0"></p>
             <details style="margin-top:12px">
               <summary style="font-weight:650;cursor:pointer">Manage route alarms</summary>
-              <p class="hint">Add or disable alarms before or during a trip while safely parked. Active route alarms refresh every minute while the app is open and connected. Add the same coordinates twice for both 5 km and 1 km thresholds.</p>
+              <p class="hint">Add or disable alarms before or during a trip while safely parked. Active route alarms refresh every minute while the app is open and connected. Choose both radii for two alerts, or queue several locations and save them together.</p>
               <div class="form-grid" style="margin-top:10px">
                 <label class="full">Alarm name<input id="route-alarm-name" maxlength="80" placeholder="e.g. Rest stop"></label>
                 <label>Latitude<input id="route-alarm-lat" type="number" min="-90" max="90" step="any" placeholder="Decimal latitude"></label>
                 <label>Longitude<input id="route-alarm-lon" type="number" min="-180" max="180" step="any" placeholder="Decimal longitude"></label>
-                <label>Trigger radius<select id="route-alarm-radius"><option value="5">5 km</option><option value="1">1 km</option></select></label>
-                <div style="align-self:end"><button id="route-add-alarm" type="button" class="primary">Add alarm</button></div>
+                <label>Trigger radius<select id="route-alarm-radius"><option value="5">5 km</option><option value="1">1 km</option><option value="both">5 km and 1 km</option></select></label>
+                <div class="button-row full">
+                  <button id="route-add-alarm" type="button" class="primary">Add alarm now</button>
+                  <button id="route-queue-alarm" type="button" class="secondary">Queue location</button>
+                </div>
               </div>
+              <div style="margin-top:12px">
+                <h3>Queued locations</h3>
+                <p id="route-alarm-drafts-status" class="hint" role="status">No locations queued.</p>
+                <div id="route-alarm-drafts-list"></div>
+                <div class="button-row">
+                  <button id="route-save-alarms" type="button" class="primary" disabled>Save queued alarms</button>
+                  <button id="route-clear-drafts" type="button" class="secondary" disabled>Clear queue</button>
+                </div>
+              </div>
+              <h3 style="margin-top:14px">Active alarms</h3>
               <div id="route-alarms-list" style="margin-top:12px"><p class="hint">Load a route first.</p></div>
             </details>
             <details open style="margin-top:12px">
@@ -83,7 +105,7 @@
               <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>
             </details>
           </div>
-          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. No sound or background notifications yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
+          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. Alarm sound is optional and plays on this tracking device while audio is available. Background tracking and push notifications are not supported yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
         </section>
 <div class="metrics" style="margin:12px 0">
           <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>

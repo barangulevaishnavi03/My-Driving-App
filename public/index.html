@@ -13,7 +13,7 @@
 <script defer src="alarm-sound.js?v=chime1"></script>
 <script defer src="live-routes.js?v=metre4"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="trip-graph.js?v=2"></script>
+<script defer src="trip-graph.js?v=3"></script>
 <script defer src="app.js?v=registration1"></script>
 </head>
 <body>
@@ -118,9 +118,9 @@
         </div>
         <div id="breaker-options" hidden style="margin-top:12px">
           <div class="button-row">
-            <button type="button" class="secondary" id="breaker-level-1">Level 1 · ●</button>
-            <button type="button" class="secondary" id="breaker-level-2">Level 2 · ●●</button>
-            <button type="button" class="secondary" id="breaker-level-3">Level 3 · ●●●</button>
+            <button type="button" class="secondary" id="breaker-level-1"><span aria-hidden="true" style="display:inline-block;width:7px;height:13px;background:#d3a012;vertical-align:middle;border-radius:1px;margin-right:5px"></span>Level 1</button>
+            <button type="button" class="secondary" id="breaker-level-2"><span aria-hidden="true" style="display:inline-block;width:7px;height:13px;background:#e17626;vertical-align:middle;border-radius:1px;margin-right:5px"></span>Level 2</button>
+            <button type="button" class="secondary" id="breaker-level-3"><span aria-hidden="true" style="display:inline-block;width:7px;height:13px;background:#c94343;vertical-align:middle;border-radius:1px;margin-right:5px"></span>Level 3</button>
           </div>
           <p class="hint">Passenger or safely parked use only.</p>
         </div>
@@ -146,24 +146,42 @@
     </section>
     <section id="graphs" class="view" hidden>
       <article class="panel">
-        <div class="panel-header"><h2>Speed over time</h2></div>
+        <div class="panel-header"><h2>Speed and breaker levels</h2></div>
         <div class="form-grid" style="margin-top:12px">
           <label class="full">Trip<select id="graph-trip-select"><option value="">No recorded trips</option></select></label>
           <div class="button-row full"><button type="button" class="secondary" id="graph-refresh">Refresh graph</button> <button type="button" class="secondary" id="graph-resolve-names" disabled>Resolve missing location names</button></div>
         </div>
         <p class="hint" id="graph-summary" role="status">Start a trip or select a saved trip.</p>
         <p class="hint" id="graph-status" role="status" hidden></p>
-        <div style="display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;color:#324c57;font-size:13px">
-          <span style="color:#0b8580">━ Speed</span>
-          <span style="color:#a26c09">● Level 1</span>
-          <span style="color:#bb5913">●● Level 2</span>
-          <span style="color:#a83e38">●●● Level 3</span>
+        <div class="form-grid" style="margin:16px 0 10px">
+          <label class="full" style="max-width:320px">Time range
+            <select id="graph-time-range"><option value="full">Full trip</option><option value="60">1 hour</option><option value="30">30 minutes</option><option value="5">5 minutes</option></select>
+          </label>
+          <div id="graph-range-controls" class="full" hidden>
+            <p id="graph-range-label" class="hint" style="margin:0 0 8px;font-variant-numeric:tabular-nums"></p>
+            <label for="graph-range-start" class="hint" style="margin:0">Scroll through journey time</label>
+            <input id="graph-range-start" type="range" min="0" max="0" step="1" value="0" aria-label="Start time of displayed graph" style="padding:0;accent-color:#0b8580">
+            <div class="button-row"><button type="button" class="secondary" id="graph-range-prev">Previous</button><button type="button" class="secondary" id="graph-range-next">Next</button></div>
+          </div>
         </div>
-        <canvas id="graph-canvas" width="720" height="340" style="display:block;width:100%;height:340px;border:1px solid #d9e4e6;border-radius:10px" aria-label="Trip speed line graph with breaker marks on the elapsed time axis">Graph requires a canvas-capable browser.</canvas>
-        <p class="hint">Gaps indicate unavailable GPS readings or paused tracking.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;color:#324c57;font-size:13px">
+          <span><span style="display:inline-block;width:17px;height:3px;background:#0b8580;vertical-align:middle"></span> Speed</span>
+          <span><span style="display:inline-block;width:7px;height:13px;background:#d3a012;vertical-align:middle;border-radius:1px"></span> Level 1</span>
+          <span><span style="display:inline-block;width:7px;height:13px;background:#e17626;vertical-align:middle;border-radius:1px"></span> Level 2</span>
+          <span><span style="display:inline-block;width:7px;height:13px;background:#c94343;vertical-align:middle;border-radius:1px"></span> Level 3</span>
+        </div>
+        <canvas id="graph-canvas" width="720" height="420" style="display:block;width:100%;height:420px;border:1px solid #d9e4e6;border-radius:10px;touch-action:pan-y" aria-label="Speed line chart and three separate breaker level rows aligned on elapsed journey time. Select a breaker in the list below or tap a colored mark.">Graph requires a canvas-capable browser.</canvas>
+        <p class="hint" id="graph-select-hint">Select a coloured bar to view its breaker details. Gaps in the line indicate unavailable GPS or paused tracking.</p>
+        <div id="graph-selected-breaker" hidden style="margin-top:10px;padding:12px;border:1px solid #d9e4e6;border-radius:8px">
+          <strong id="graph-selected-title"></strong>
+          <p id="graph-selected-info" class="hint" style="margin-top:5px" role="status"></p>
+          <p id="graph-selected-location" class="hint" style="margin-top:5px"></p>
+          <a id="graph-selected-map" class="text-btn" target="_blank" rel="noopener noreferrer" hidden>View in Google Maps</a>
+        </div>
       </article>
       <article class="panel" style="margin-top:16px">
         <h2>Breaker marks</h2>
+        <p class="hint" id="graph-list-summary" hidden></p>
         <div id="graph-breaker-list"><p class="hint">No breaker marks for this trip.</p></div>
       </article>
     </section>

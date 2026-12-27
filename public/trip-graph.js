@@ -60,54 +60,107 @@ function chartData(events,start,end){
   if(current.length)segments.push(current);
   return {speeds,breakers,segments,startMs,endMs,maxSpeed};
 }
-function drawChart(canvas,data){
-  if(!canvas)return;
-  const width=Math.max(280,canvas.clientWidth||600),height=340,dpr=Math.min(2,root.devicePixelRatio||1);
+const LEVEL_COLORS=["","#d3a012","#e17626","#c94343"];
+const LEVEL_TINTS=["","#fffae7","#fff1e7","#fceaea"];
+const ZOOM_MINUTES=new Set(["5","30","60"]);
+function graphWindow(data,mode="full",offsetMs=0){
+  const duration=Math.max(1000,data.endMs-data.startMs);
+  const spanMs=ZOOM_MINUTES.has(mode)?Math.min(duration,Number(mode)*60000):duration;
+  const maxOffsetMs=Math.max(0,duration-spanMs);
+  const offset=Math.max(0,Math.min(maxOffsetMs,finite(offsetMs)?offsetMs:0));
+  return {startMs:data.startMs+offset,endMs:data.startMs+offset+spanMs,spanMs,maxOffsetMs,offsetMs:offset};
+}
+function inWindow(event,range){return event.atMs>=range.startMs&&event.atMs<=range.endMs;}
+function markersInRange(data,range){return data.breakers.filter(b=>inWindow(b,range));}
+function clockElapsed(ms,seconds=false){
+  const s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s/60)%60;
+  return [h,m,...(seconds?[s%60]:[])].map(n=>String(n).padStart(2,"0")).join(":");
+}
+function drawChart(canvas,data,range=graphWindow(data),selectedId=""){
+  if(!canvas)return null;
+  const width=Math.max(230,canvas.clientWidth||600),height=420,dpr=Math.min(2,root.devicePixelRatio||1);
   const w=Math.round(width*dpr),h=Math.round(height*dpr);
   if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
-  const c=canvas.getContext?.("2d");if(!c)return;
+  const c=canvas.getContext?.("2d");if(!c)return null;
   c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,width,height);
-  const left=46,right=width-16,top=24,bottom=height-94;
+  const left=67,right=width-14,top=26,bottom=239,laneTop=273,laneHeight=30,laneBottom=laneTop+3*laneHeight;
   const max=Math.max(20,Math.ceil(data.maxSpeed/20)*20);
-  const span=Math.max(1000,data.endMs-data.startMs);
-  const x=t=>left+(right-left)*Math.max(0,Math.min(1,(t-data.startMs)/span));
+  const x=t=>left+(right-left)*(t-range.startMs)/range.spanMs;
   const y=v=>bottom-(bottom-top)*v/max;
-  c.font="11px system-ui, sans-serif";c.lineWidth=1;c.fillStyle="#586c76";
-  c.textAlign="left";c.fillText("Speed (km/h)",left,14);
+  const laneY=level=>laneTop+(3-level+.5)*laneHeight;
+  c.font="12px system-ui, sans-serif";c.lineWidth=1;c.fillStyle="#586c76";
+  c.textAlign="left";c.fillText("Speed (km/h)",left,16);
   for(let i=0;i<=4;i++){
     const k=max*i/4,yy=y(k);
     c.strokeStyle="#dce6e8";c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();
-    c.textAlign="right";c.fillText(String(Math.round(k)),left-7,yy+4);
+    c.textAlign="right";c.fillText(String(Math.round(k)),left-9,yy+4);
   }
-  const ticks=width<420?3:5;
+  c.textAlign="left";c.fillText("Breaker level",left,laneTop-9);
+  // Severity is encoded by both a fixed, labeled lane and its colour.
+  for(const level of [3,2,1]){
+    c.fillStyle=LEVEL_TINTS[level];c.fillRect(left,laneY(level)-laneHeight/2,right-left,laneHeight-1);
+    c.fillStyle="#263a44";c.textAlign="right";c.fillText("Level "+level,left-8,laneY(level)+4);
+    c.strokeStyle="#dce6e8";c.beginPath();c.moveTo(left,laneY(level)+laneHeight/2);c.lineTo(right,laneY(level)+laneHeight/2);c.stroke();
+  }
+  const ticks=width<420?2:width<700?4:6;
   for(let i=0;i<=ticks;i++){
-    const t=data.startMs+span*i/ticks,xx=x(t);
-    c.strokeStyle="#eaf0f1";c.beginPath();c.moveTo(xx,top);c.lineTo(xx,bottom+47);c.stroke();
+    const t=range.startMs+range.spanMs*i/ticks,xx=x(t);
+    c.strokeStyle="#e2e9eb";c.beginPath();c.moveTo(xx,top);c.lineTo(xx,bottom);c.moveTo(xx,laneTop);c.lineTo(xx,laneBottom);c.stroke();
     c.fillStyle="#586c76";c.textAlign=i===0?"left":i===ticks?"right":"center";
-    c.fillText(elapsedLabel(t-data.startMs,span<3600000),xx,height-22);
+    c.fillText(clockElapsed(t-data.startMs,range.spanMs<3600000),xx,385);
   }
-  c.textAlign="center";c.fillText("Elapsed journey time", (left+right)/2,height-4);
-  c.strokeStyle="#0b8580";c.lineWidth=2;c.lineJoin="round";c.lineCap="round";
+  c.textAlign="center";c.fillText("Elapsed journey time", (left+right)/2,408);
+  // Preserve the exact original speed segments. Clip the trace to the zoom
+  // window, never connecting across pauses or missing GPS intervals.
+  c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
+  c.strokeStyle="#0b8580";c.lineWidth=1.8;c.lineJoin="round";c.lineCap="round";
   for(const segment of data.segments){
-    c.beginPath();segment.forEach((e,i)=>i?c.lineTo(x(e.atMs),y(e.speedKmh)):c.moveTo(x(e.atMs),y(e.speedKmh)));
+    if(segment[segment.length-1].atMs<range.startMs||segment[0].atMs>range.endMs)continue;
+    // Include at most one actual observation just outside either boundary.
+    let first=segment.findIndex(e=>e.atMs>=range.startMs);
+    if(first<0)continue;
+    first=Math.max(0,first-1);
+    let last=segment.findIndex((e,i)=>i>=first&&e.atMs>range.endMs);
+    if(last<0)last=segment.length-1;
+    const points=segment.slice(first,last+1);
+    c.beginPath();points.forEach((e,i)=>i?c.lineTo(x(e.atMs),y(e.speedKmh)):c.moveTo(x(e.atMs),y(e.speedKmh)));
     c.stroke();
-    if(segment.length===1){const p=segment[0];c.fillStyle="#0b8580";c.beginPath();c.arc(x(p.atMs),y(p.speedKmh),2.7,0,Math.PI*2);c.fill();}
+    if(points.length===1){const p=points[0];c.fillStyle="#0b8580";c.beginPath();c.arc(x(p.atMs),y(p.speedKmh),2.7,0,Math.PI*2);c.fill();}
   }
-  // One, two or three vertically stacked dots at the recorded time. The
-  // dedicated lane makes the severity independent of the speed axis.
-  c.font="10px system-ui, sans-serif";c.fillStyle="#805520";c.textAlign="right";c.fillText("Marks",left-7,bottom+19);
-  for(const b of data.breakers){
-    const xx=x(b.atMs),color=["","#d69a24","#df7927","#be4839"][b.level];
-    c.strokeStyle=color;c.globalAlpha=.38;c.lineWidth=1;c.setLineDash([3,3]);
-    c.beginPath();c.moveTo(xx,validSpeed(b.speedKmh)?y(b.speedKmh):top);c.lineTo(xx,bottom+9);c.stroke();
-    c.setLineDash([]);c.globalAlpha=1;
-    c.fillStyle=color;
-    for(let i=0;i<b.level;i++){c.beginPath();c.arc(xx,bottom+14+i*10,3.5,0,Math.PI*2);c.fill();}
+  c.restore();
+  const visibleBreakers=markersInRange(data,range);
+  const markerWidth=range.spanMs<=3600000?7:Math.max(4,Math.min(6,(right-left)/140));
+  const markers=visibleBreakers.map(event=>({event,x:x(event.atMs),y:laneY(event.level)}));
+  const selected=markers.find(m=>m.event.id===selectedId);
+  if(selected){
+    c.strokeStyle="#536776";c.lineWidth=1.2;c.setLineDash([4,4]);c.beginPath();
+    c.moveTo(selected.x,top);c.lineTo(selected.x,bottom);c.moveTo(selected.x,laneTop);c.lineTo(selected.x,laneBottom);c.stroke();c.setLineDash([]);
   }
-  if(!data.speeds.length){
-    c.fillStyle="#677a84";c.textAlign="center";c.font="13px system-ui, sans-serif";
-    c.fillText("No recorded speed readings yet",(left+right)/2,(top+bottom)/2);
+  for(const m of markers){
+    const xx=Math.max(left,Math.min(right-markerWidth,m.x-markerWidth/2));
+    c.fillStyle=LEVEL_COLORS[m.event.level];c.fillRect(xx,m.y-10,markerWidth,20);
   }
+  if(selected){
+    const xx=Math.max(left,Math.min(right-markerWidth,selected.x-markerWidth/2));
+    c.strokeStyle="#263a44";c.lineWidth=1.5;c.strokeRect(Math.max(left,xx-2),selected.y-12,Math.min(markerWidth+4,right-Math.max(left,xx-2)),24);
+  }
+  if(!data.speeds.some(e=>inWindow(e,range))){
+    c.fillStyle="#677a84";c.textAlign="center";c.font="12px system-ui, sans-serif";
+    c.fillText(width<340?"No speed readings":"No speed readings in this range",(left+right)/2,(top+bottom)/2);
+  }
+  return {width,height,left,right,laneTop,laneHeight,laneBottom,markers};
+}
+function breakerAt(geometry,px,py){
+  if(!geometry||!finite(px)||!finite(py)||px<geometry.left-10||px>geometry.right+10||py<geometry.laneTop||py>geometry.laneBottom)return null;
+  // Restrict the selection to the row tapped, not neighbouring levels.
+  const level=3-Math.min(2,Math.floor((py-geometry.laneTop)/geometry.laneHeight));
+  let nearest=null,dist=19;
+  for(const m of geometry.markers){
+    if(m.event.level!==level)continue;
+    const d=Math.abs(m.x-px);
+    if(d<dist){nearest=m.event;dist=d;}
+  }
+  return nearest;
 }
 class TripGraph{
   constructor({request,now=()=>Date.now(),timer=true,storage,makeId=()=>root.crypto?.randomUUID?.()||(Date.now()+"-"+Math.random().toString(36).slice(2))}){
@@ -115,6 +168,8 @@ class TripGraph{
     this.pending=new Map();this.stores=new Map();this.connected=false;this.busy=false;this.active=null;this.tracker=null;
     this.sending=false;this.retryAt=0;this.error="";this.storageWarning="";this.selectedId="";this.trips=[];this.visible=false;
     this.optionSig="";this.listSig="";this.lastMark=null;this.lastSampleId="";this.lastPhase=null;
+    this.zoomMode="full";this.zoomOffsetMs=0;this.zoomTripId="";this.selectedBreakerId="";
+    this.fullChart=null;this.chartRange=null;this.chartGeometry=null;
     this.nameJobs=new Map();this.nameSending=false;this.nameRetryAt=0;this.nameError="";this.nameStorageWarning="";
     this.restore();this.restoreNames();
     if(root.document){
@@ -124,6 +179,11 @@ class TripGraph{
       $("graph-refresh").addEventListener("click",()=>{this.retryAt=0;void this.flush(true);void this.load(this.selectedId,true);});
       $("graph-upload-retry").addEventListener("click",()=>{this.retryAt=0;this.nameRetryAt=0;void this.flush(true);void this.resolveNames();});
       $("graph-resolve-names")?.addEventListener("click",()=>this.resolveMissing());
+      $("graph-time-range")?.addEventListener("change",()=>this.changeZoom($("graph-time-range").value));
+      $("graph-range-start")?.addEventListener("input",()=>{this.zoomOffsetMs=Number($("graph-range-start").value)*1000;this.renderGraph();});
+      $("graph-range-prev")?.addEventListener("click",()=>this.moveZoom(-1));
+      $("graph-range-next")?.addEventListener("click",()=>this.moveZoom(1));
+      $("graph-canvas")?.addEventListener("click",e=>this.selectOnChart(e));
       root.addEventListener?.("resize",()=>{if(this.visible)this.renderGraph();});
       root.addEventListener?.("beforeunload",e=>{if(this.pending.size){e.preventDefault();e.returnValue="";}});
     }
@@ -337,6 +397,71 @@ class TripGraph{
     }catch(e){s.error="Could not load graph: "+e.message;}
     finally{s.loading=false;if(this.visible&&this.selectedId===id)this.renderGraph();}
   }
+  changeZoom(mode){
+    if(mode!=="full"&&!ZOOM_MINUTES.has(mode))return;
+    const old=this.zoomMode;this.zoomMode=mode;
+    if(this.fullChart&&mode!=="full"){
+      const {startMs,endMs}=this.fullChart,selected=this.fullChart.breakers.find(b=>b.id===this.selectedBreakerId);
+      if(selected)this.zoomOffsetMs=selected.atMs-startMs-Number(mode)*30000;
+      else if(old==="full")this.zoomOffsetMs=this.active?.tripId===this.selectedId?endMs-startMs-Number(mode)*60000:0;
+    }
+    if(mode==="full")this.zoomOffsetMs=0;
+    this.renderGraph();
+  }
+  moveZoom(direction){
+    if(!this.chartRange||this.zoomMode==="full")return;
+    this.zoomOffsetMs+=direction*this.chartRange.spanMs;this.renderGraph();
+  }
+  syncZoom(data){
+    if(this.zoomTripId!==this.selectedId){
+      this.zoomTripId=this.selectedId;this.zoomMode="full";this.zoomOffsetMs=0;this.selectedBreakerId="";
+    }
+    const mode=$("graph-time-range"),controls=$("graph-range-controls"),slider=$("graph-range-start");
+    const range=graphWindow(data,this.zoomMode,this.zoomOffsetMs);
+    this.zoomOffsetMs=range.offsetMs;
+    if(mode){
+      mode.value=this.zoomMode;mode.disabled=!this.selectedId;
+    }
+    if(controls)controls.hidden=this.zoomMode==="full"||!this.selectedId;
+    if(slider){
+      slider.max=String(Math.ceil(range.maxOffsetMs/1000));
+      slider.value=String(Math.ceil(range.offsetMs/1000));
+      slider.disabled=range.maxOffsetMs===0;
+      slider.setAttribute("aria-valuetext",clockElapsed(range.startMs-data.startMs,true));
+    }
+    if($("graph-range-prev"))$("graph-range-prev").disabled=range.offsetMs<=0;
+    if($("graph-range-next"))$("graph-range-next").disabled=range.offsetMs>=range.maxOffsetMs;
+    text($("graph-range-label"),clockElapsed(range.startMs-data.startMs,true)+" to "+clockElapsed(range.endMs-data.startMs,true)+" elapsed");
+    return range;
+  }
+  selectOnChart(e){
+    const canvas=$("graph-canvas"),g=this.chartGeometry;
+    if(!g||!canvas?.getBoundingClientRect)return;
+    const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    const b=breakerAt(g,(e.clientX-rect.left)/rect.width*g.width,(e.clientY-rect.top)/rect.height*g.height);
+    if(b)this.selectBreaker(b.id);
+  }
+  selectBreaker(id,scroll=false){
+    const b=this.fullChart?.breakers.find(b=>b.id===id);
+    if(!b)return;
+    this.selectedBreakerId=id;
+    if(this.chartRange&&this.zoomMode!=="full"&&!inWindow(b,this.chartRange))this.zoomOffsetMs=b.atMs-this.fullChart.startMs-this.chartRange.spanMs/2;
+    this.renderGraph();
+    if(scroll)$("graph-canvas")?.scrollIntoView?.({block:"center",behavior:"smooth"});
+  }
+  renderSelected(data,range){
+    const box=$("graph-selected-breaker");if(!box)return;
+    const b=data.breakers.find(e=>e.id===this.selectedBreakerId&&inWindow(e,range));
+    box.hidden=!b;
+    if(!b)return;
+    const pending=this.pending.has(PREFIX+this.selectedId+"."+b.id);
+    const naming=pending||this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id);
+    text($("graph-selected-title"),"Level "+b.level+" · "+(pending?"Pending save":"Saved"));
+    text($("graph-selected-info"),new Date(b.atMs).toLocaleString()+" · "+clockElapsed(b.atMs-data.startMs,true)+" elapsed · "+(validSpeed(b.speedKmh)?Math.round(b.speedKmh)+" km/h":"Speed unavailable"));
+    text($("graph-selected-location"),b.locationName||(hasCoordinates(b)?(naming?"Location name pending":"Location name unavailable"):"GPS location unavailable"));
+    const link=$("graph-selected-map");
+    if(link){link.hidden=!hasCoordinates(b);if(!link.hidden)link.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(b.latitude+","+b.longitude);else link.removeAttribute?.("href");}
+  }
   renderGraph(){
     if(!this.visible||!$("graph-canvas"))return;
     const meta=this.options().find(o=>o.id===this.selectedId),s=this.storeFor(this.selectedId);
@@ -348,7 +473,12 @@ class TripGraph{
     const filtered=events.filter(e=>!e.id.startsWith("minute-")||!fineTimes.has(Math.floor(e.atMs/60000)));
     const end=meta?.id===this.active?.tripId&&!finite(meta?.endedAtMs)?this.now():meta?.endedAtMs;
     const data=chartData(filtered,meta?.startedAtMs,end);
-    drawChart($("graph-canvas"),data);
+    this.fullChart=data;
+    const range=this.syncZoom(data);this.chartRange=range;
+    const visibleBreakers=markersInRange(data,range);
+    if(this.selectedBreakerId&&!visibleBreakers.some(b=>b.id===this.selectedBreakerId))this.selectedBreakerId="";
+    this.chartGeometry=drawChart($("graph-canvas"),data,range,this.selectedBreakerId);
+    this.renderSelected(data,range);
     const live=meta?.id===this.active?.tripId&&this.tracker?.phase==="running";
     const reading=live?this.tracker.speedReading?.(this.now())?.value:null;
     const msgs=[s?.loading?"Loading saved data…":s?.error||"",s?.limited?"Some older breaker marks are not shown (table limit).":"",
@@ -357,13 +487,17 @@ class TripGraph{
     text($("graph-summary"),meta?msgs.join(" · "):"Start a trip or select a saved trip.");
     const missing=data.breakers.some(b=>hasCoordinates(b)&&!b.locationName&&!this.pending.has(PREFIX+this.selectedId+"."+b.id)&&!this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id));
     if($("graph-resolve-names"))$("graph-resolve-names").disabled=!this.connected||!missing;
-    const signature=JSON.stringify([this.selectedId,data.breakers.map(b=>[b.id,b.locationName||null,this.pending.has(PREFIX+this.selectedId+"."+b.id),this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id)])]);
+    const listSummary=$("graph-list-summary");
+    if(listSummary){listSummary.hidden=this.zoomMode==="full";text(listSummary,visibleBreakers.length+" of "+data.breakers.length+" breaker marks in this time range");}
+    const signature=JSON.stringify([this.selectedId,this.zoomMode,this.selectedBreakerId,visibleBreakers.map(b=>[b.id,b.locationName||null,this.pending.has(PREFIX+this.selectedId+"."+b.id),this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id)])]);
     if(signature!==this.listSig){
       this.listSig=signature;const list=$("graph-breaker-list");list.replaceChildren();
-      if(!data.breakers.length){list.append(node("p","No breaker marks for this trip."));return;}
-      for(const b of [...data.breakers].reverse()){
+      if(!visibleBreakers.length){list.append(node("p",this.zoomMode==="full"?"No breaker marks for this trip.":"No breaker marks in this time range."));return;}
+      for(const b of [...visibleBreakers].reverse()){
         const row=node("div");row.className="route";
-        const desc=node("div");desc.append(node("strong","Level "+b.level+" "+ "●".repeat(b.level)),node("p",new Date(b.atMs).toLocaleString()+" · "+elapsedLabel(b.atMs-data.startMs,true)+" elapsed · "+(validSpeed(b.speedKmh)?Math.round(b.speedKmh)+" km/h":"Speed unavailable")));
+        const desc=node("div");
+        const heading=node("strong","Level "+b.level);heading.style.borderLeft="5px solid "+LEVEL_COLORS[b.level];heading.style.paddingLeft="7px";
+        desc.append(heading,node("p",new Date(b.atMs).toLocaleString()+" · "+elapsedLabel(b.atMs-data.startMs,true)+" elapsed · "+(validSpeed(b.speedKmh)?Math.round(b.speedKmh)+" km/h":"Speed unavailable")));
         if(hasCoordinates(b)){
           const naming=this.nameJobs.has(NAME_PREFIX+this.selectedId+"."+b.id)||this.pending.has(PREFIX+this.selectedId+"."+b.id);
           desc.append(node("p",b.locationName||(naming?"Location name pending":"Location name unavailable")));
@@ -371,11 +505,16 @@ class TripGraph{
           link.target="_blank";link.rel="noopener noreferrer";desc.append(link);
         }else desc.append(node("p","GPS location unavailable"));
         const pending=this.pending.has(PREFIX+this.selectedId+"."+b.id);
-        row.append(desc,node("span",pending?"Pending":"Saved"));list.append(row);
+        const actions=node("div");actions.className="button-row";
+        const button=node("button",b.id===this.selectedBreakerId?"Selected":"Show on graph");button.type="button";button.className="secondary";
+        button.setAttribute("aria-pressed",String(b.id===this.selectedBreakerId));
+        button.addEventListener("click",()=>this.selectBreaker(b.id,true));
+        actions.append(node("span",pending?"Pending":"Saved"),button);
+        row.append(desc,actions);list.append(row);
       }
     }
   }
 }
-const api={TripGraph,createSpeedEvent,createBreakerEvent,chartData,drawChart,currentFix,elapsedLabel};
+const api={TripGraph,createSpeedEvent,createBreakerEvent,chartData,drawChart,currentFix,elapsedLabel,graphWindow,markersInRange,breakerAt,clockElapsed};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.DriveTripGraph=api;
 })(typeof window!=="undefined"?window:globalThis);

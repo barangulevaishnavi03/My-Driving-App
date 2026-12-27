@@ -10,7 +10,7 @@
 <script defer src="analytics.js?v=livegps1"></script>
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=livegps1"></script>
-<script defer src="live-routes.js?v=route1"></script>
+<script defer src="live-routes.js?v=gps-alarm-live2"></script>
 <script defer src="app.js?v=route1"></script>
 </head>
 <body>
@@ -54,7 +54,7 @@
             <p id="route-alarm-notice" class="info" role="status" hidden style="margin:12px 0"></p>
             <details style="margin-top:12px">
               <summary style="font-weight:650;cursor:pointer">Manage route alarms</summary>
-              <p class="hint">Set alarms while parked. Add the same coordinates twice to use both 5 km and 1 km thresholds.</p>
+              <p class="hint">Add or disable alarms before or during a trip while safely parked. Active route alarms refresh every minute while the app is open and connected. Add the same coordinates twice for both 5 km and 1 km thresholds.</p>
               <div class="form-grid" style="margin-top:10px">
                 <label class="full">Alarm name<input id="route-alarm-name" maxlength="80" placeholder="e.g. Rest stop"></label>
                 <label>Latitude<input id="route-alarm-lat" type="number" min="-90" max="90" step="any" placeholder="Decimal latitude"></label>
@@ -69,7 +69,7 @@
               <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>
             </details>
           </div>
-          <p class="hint">GPS samples are saved once per trip minute while tracking is active and a fresh fix is available. Alarms use straight-line GPS distance, checked on each good fix. No sound or background notifications yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
+          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. No sound or background notifications yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
         </section>
 <div class="metrics" style="margin:12px 0">
           <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>
@@ -94,7 +94,7 @@
           <p class="hint">Green line: recorded GPS trace · Blue dot: latest position. Not a street map.</p>
           <a id="live-map-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>Open position in Google Maps</a>
         </div>
-        <p class="hint" style="margin-top:12px">Keep the app open and the screen active. GPS distance is an estimate; missing fixes are not bridged. Only completed trips are saved to Databricks.</p>
+        <p class="hint" style="margin-top:12px">Keep the app open and the screen active. GPS distance is an estimate; missing fixes are not bridged. GPS samples are saved during the trip. Completed trip details are saved after Stop Trip and Save Trip.</p>
       </article>
       <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
       <div class="section-header"><h2>Trip summary</h2><label class="inline">Period <select id="period"><option value="all">All time</option><option value="30">Last 30 days</option><option value="7">Last 7 days</option><option value="month">This month</option></select></label></div>

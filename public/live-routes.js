@@ -1,8 +1,9 @@
 /* Foreground 1-minute GPS samples and route-triggered alarm logs.
-   All acknowledged records are stored in Databricks; unsent events are tab-memory only. */
+   All acknowledged records are stored in Databricks; unsent events use a temporary device queue. */
 (function(root){
 "use strict";
 const MAX_QUEUE=2000, MAX_MINUTE=14*24*60, RETRY_MS=15000;
+const GPS_QUEUE_PREFIX="myDriving.pendingGps.v1.";
 const $=id=>root.document.getElementById(id);
 const rad=n=>n*Math.PI/180;
 function kmBetween(a,b){
@@ -34,10 +35,11 @@ class LiveRoutes{
   constructor({request,now=()=>Date.now(),timer=true}){
     this.request=request;this.now=now;this.connected=false;this.busy=false;this.working=false;
     this.config=null;this.session=null;this.tracker=null;this.queue=[];this.logs=[];this.sending=false;
-    this.retryAt=0;this.error="";this.missed=0;this.configMessage="Load a named route to enable its GPS alarms.";
+    this.alarmRevision=0;this.refreshingAlarms=false;this.nextAlarmRefresh=0;
+    this.retryAt=0;this.error="";this.missed=0;this.restoreQueue();this.configMessage="Load a named route to enable its GPS alarms.";
     if(root.document){
       $("route-name-input").addEventListener("input",()=>{
-        this.config=null;this.configMessage=$("route-name-input").value.trim()?"Load this route before starting.":"No named route selected; GPS samples will still be saved.";
+        this.config=null;this.configMessage=$("route-name-input").value.trim()?"Load this route before starting.":"Route name is mandatory.";
         this.renderDefinitions();this.renderLogs();this.renderControls();
       });
       $("route-load").addEventListener("click",()=>void this.loadRoute());
@@ -56,30 +58,31 @@ class LiveRoutes{
       this.configMessage="Reconnect and load the route.";
       this.renderDefinitions();this.renderLogs();
     }
-    if(tracker&&this.session?.id===tracker.id)this.observe(tracker);
+    if(tracker&&this.session?.id===tracker.id){this.observe(tracker);this.captureTick(tracker);}
     if(previousTracker!==tracker)this.renderLogs();
     this.renderControls();this.renderStatus();
-    if(connected&&!wasConnected){this.retryAt=0;void this.flush();}
+    if(connected&&!wasConnected){this.retryAt=0;this.nextAlarmRefresh=0;void this.flush();}
+    if(this.activeAlarmSession()&&this.now()>=this.nextAlarmRefresh)void this.refreshActiveAlarms();
   }
   renderControls(){
     if(!this.hasUI())return;
-    const locked=!!this.tracker, canEdit=this.connected&&!locked&&!this.busy&&!this.working;
+    const locked=!!this.tracker, active=this.activeAlarmSession(),
+      canEdit=this.connected&&!locked&&!this.busy&&!this.working, canManage=this.canManageAlarms();
     $("route-data").hidden=!this.connected;
     $("route-name-input").disabled=!canEdit;
-    $("route-load").disabled=!canEdit||!$("route-name-input").value.trim();
+    $("route-load").disabled=active?(!this.connected||this.busy||this.working||this.refreshingAlarms):(!canEdit||!$("route-name-input").value.trim());
+    text($("route-load"),active?"Refresh route alarms":"Load route alarms");
     for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon","route-alarm-radius","route-add-alarm"])
-      $(id).disabled=!canEdit||!this.config;
-    for(const b of $("route-alarms-list").querySelectorAll("button"))b.disabled=!canEdit;
+      $(id).disabled=!canManage;
+    for(const b of $("route-alarms-list").querySelectorAll("button"))b.disabled=!canManage;
     $("route-retry").disabled=!this.connected||!this.queue.length||this.sending;
     text($("route-config-status"),locked&&this.session?
-      "Active route: "+this.session.routeName+" · "+this.session.alarms.length+" alarm(s)":this.configMessage);
+      "Active route: "+this.session.routeName+" · "+this.session.alarms.length+" alarm(s) · "+this.configMessage:this.configMessage);
   }
   prepareStart(){
     const typed=this.hasUI()?$("route-name-input").value.trim():"";
     if(!typed||this.working||!this.config||this.config.routeName!==typed){
-      this.configMessage = !typed
-  ? "Route name is mandatory."
-  : "Please load the route alarms before starting.";
+      this.configMessage=!typed?"Route name is mandatory.":this.working?"Wait for route setup to finish.":"Load route alarms before starting.";
       this.renderControls();return false;
     }
     return true;
@@ -88,8 +91,10 @@ class LiveRoutes{
     const c=this.config;
     this.session={id:tracker.id,route:c?.routeName||"",routeName:c?.routeName||"Unassigned",
       routeKey:c?.routeKey||"unassigned",alarms:(c?.alarms||[]).map(a=>({...a})),
-      seen:new Set(),lastMinute:-1,lastFix:-Infinity,savedLocations:0,loggedAlarms:0};
-    this.configMessage="GPS recording ready.";
+      seen:new Set(),lastMinute:-1,lastFix:-Infinity,savedLocations:0,loggedAlarms:0,
+      capturedMinutes:new Set(),attempts:new Map(),nextDiagnostic:0,missedMinutes:0,captureBusy:false};
+    this.configMessage="GPS recording ready. Alarms can be managed while parked.";
+    this.nextAlarmRefresh=this.now()+60000;
     if(!this.queue.length){this.error="";this.missed=0;}
     this.renderStatus();
   }
@@ -103,11 +108,11 @@ class LiveRoutes{
     const hits=alarmMatches(p,s.alarms,s.seen);
     if(!sample&&!hits.length)return;
     if(this.queue.length>=MAX_QUEUE){
-      if(sample){s.lastMinute=minute;this.missed++;}
+      if(sample){s.attempts.set(minute,{at:this.now(),tries:3,reason:"queue_full"});}
       this.error="GPS upload queue is full. Some points/alarms may be missed; reconnect and retry.";
       this.renderStatus();return;
     }
-    if(sample)s.lastMinute=minute;
+    if(sample){s.lastMinute=minute;s.capturedMinutes.add(minute);}
     const {t,...point}=p;
     const entry={routeKey:s.routeKey,body:{route:s.route,tripId:s.id,startedAt:tracker.start.toISOString(),
       point,saveLocation:sample,alarmIds:hits.map(x=>x.alarm.id)},minute,hits};
@@ -116,8 +121,114 @@ class LiveRoutes{
       this.logs.unshift({routeKey:s.routeKey,tripId:s.id,alarmId:a.id,name:a.name,radiusKm:a.radiusKm,
         distanceKm:hit.distanceKm,capturedAtMs:p.t,state:"pending"});
     }
-    this.queue.push(entry);this.trimLogs();this.renderLogs();this.renderStatus();void this.flush();
+    this.enqueue(entry);this.trimLogs();this.renderLogs();this.renderStatus();void this.flush();
   }
+  restoreQueue(){
+    // Each record has its own key, so concurrent tabs do not overwrite a shared array.
+    // No application access token or Databricks credential is persisted.
+    this.queueStorageWarning="";
+    try{
+      if(!root.localStorage)throw Error("No storage");
+      const keys=[];
+      for(let i=0;i<root.localStorage.length;i++){
+        const key=root.localStorage.key(i);
+        if(key?.startsWith(GPS_QUEUE_PREFIX))keys.push(key);
+      }
+      for(const key of keys){
+        try{
+          const item=JSON.parse(root.localStorage.getItem(key));
+          if(!item||!item.body||typeof item.body.tripId!=="string"||
+              !["live-route/events","live-route/capture-status"].includes(item.endpoint))continue;
+          item.storageKey=key;
+          this.queue.push(item);
+        }catch(_){this.queueStorageWarning="Some queued records could not be restored.";}
+      }
+      this.queue.sort((a,b)=>(a.queuedAt||0)-(b.queuedAt||0));
+    }catch(_){this.queueStorageWarning="Device storage unavailable; pending uploads may be lost on close.";}
+  }
+  enqueue(entry){
+    entry.endpoint=entry.endpoint||"live-route/events";
+    entry.queuedAt=this.now();
+    entry.storageKey=GPS_QUEUE_PREFIX+(root.crypto?.randomUUID?.()||
+      this.now()+"-"+Math.random().toString(36).slice(2));
+    try{
+      if(!root.localStorage)throw Error("No storage");
+      root.localStorage.setItem(entry.storageKey,JSON.stringify(entry));
+    }catch(_){this.queueStorageWarning="Device storage unavailable or full; some pending uploads are memory-only.";}
+    this.queue.push(entry);
+  }
+  acknowledge(entry){
+    if(entry.storageKey){
+      try{root.localStorage?.removeItem(entry.storageKey);}
+      catch(_){this.queueStorageWarning="A confirmed upload could not be removed from device storage; retries are safe.";}
+    }
+    this.queue.shift();
+  }
+  captureTick(tracker){
+    const s=this.session;
+    if(!s||!tracker.start||s.id!==tracker.id)return;
+    const now=this.now(),start=+tracker.start,clock=tracker.end?+tracker.end:now;
+    // Leave a short grace period for location callbacks; do not label the
+    // final incomplete trip minute as a missing record.
+    const lastCompleted=Math.min(MAX_MINUTE-1,Math.floor((clock-start-(tracker.end?0:15000))/60000)-1);
+    const records=[];
+    while(s.nextDiagnostic<=lastCompleted&&records.length<100){
+      const minute=s.nextDiagnostic++;
+      if(s.capturedMinutes.has(minute))continue;
+      const a=start+minute*60000,b=a+60000;
+      const breaks=tracker.breaks||[];
+      const intervals=tracker.pauseAt!==null&&tracker.pauseAt!==undefined?
+        [...breaks,{from:tracker.pauseAt,to:clock}]:breaks;
+      const paused=intervals.some(x=>x.from<=a&&x.to>=b);
+      const reason=paused?"trip_paused":(s.attempts.get(minute)?.reason||"no_capture_attempt");
+      records.push({minuteIndex:minute,status:paused?"paused":"missed",reason});
+      if(!paused)s.missedMinutes++;
+    }
+    if(records.length){
+      if(this.queue.length<MAX_QUEUE){
+        this.enqueue({endpoint:"live-route/capture-status",routeKey:s.routeKey,
+          body:{tripId:s.id,route:s.route,startedAt:tracker.start.toISOString(),
+            observedAt:new Date(now).toISOString(),minutes:records}});
+        void this.flush();
+      }else{
+        // Retain diagnostic cursor for later retry if the queue is full.
+        s.nextDiagnostic=records[0].minuteIndex;
+        s.missedMinutes-=records.filter(x=>x.status==="missed").length;
+        this.error="GPS queue full. Reconnect before diagnostics can be uploaded.";
+      }
+    }
+    if(tracker.phase!=="running")return;
+    const minute=Math.floor((now-start)/60000);
+    if(minute<0||minute>=MAX_MINUTE||s.capturedMinutes.has(minute)||s.captureBusy)return;
+    const previous=s.attempts.get(minute);
+    if(previous&&(previous.tries>=3||now-previous.at<15000))return;
+    const phaseStarted=tracker.phaseStarted;
+    const attempt={at:now,tries:(previous?.tries||0)+1,reason:"no_fresh_fix"};
+    s.attempts.set(minute,attempt);
+    if(!tracker.geo?.getCurrentPosition){attempt.reason="gps_unavailable";return;}
+    s.captureBusy=true;
+    let done=false,timer=null;
+    const finish=(position,error)=>{
+      if(done)return;done=true;
+      if(timer!==null){try{root.clearTimeout(timer);}catch(_){}}
+      s.captureBusy=false;
+      if(this.session!==s||tracker.phase!=="running"||tracker.phaseStarted!==phaseStarted){attempt.reason="capture_interrupted";return;}
+      if(error){attempt.reason=error.code===1?"permission_denied":error.code===3?"gps_timeout":"gps_unavailable";return;}
+      const c=position?.coords;
+      if(!c||!Number.isFinite(c.accuracy)){attempt.reason="gps_unavailable";return;}
+      if(c.accuracy>100){attempt.reason="low_accuracy";return;}
+      // Use the existing validated tracker path. Both the watch and this
+      // one-shot request may report a fix; timestamp/bucket guards dedupe.
+      try{tracker.onPosition(position);this.observe(tracker);}
+      catch(_){attempt.reason="no_fresh_fix";}
+    };
+    try{
+      timer=root.setTimeout(()=>finish(null,{code:3}),15000);
+      tracker.geo.getCurrentPosition(p=>finish(p,null),e=>finish(null,e),
+        {enableHighAccuracy:true,maximumAge:0,timeout:12000});
+    }catch(_){finish(null,{code:2});}
+  }
+
   trimLogs(){
     // Pending entries remain visible; only the most recent confirmed events are retained in the UI.
     const pending=this.logs.filter(x=>x.state==="pending");
@@ -131,7 +242,14 @@ class LiveRoutes{
       while(this.connected&&this.queue.length){
         const entry=this.queue[0];let result;
         try{
-          result=await this.request("live-route/events","POST",entry.body);
+          result=await this.request(entry.endpoint||"live-route/events","POST",entry.body);
+          if(entry.endpoint==="live-route/capture-status"){
+            if(!Array.isArray(result?.savedMinutes)||!entry.body.minutes.every(m=>result.savedMinutes.includes(m.minuteIndex)))
+              throw Error("GPS diagnostic confirmation incomplete.");
+            this.acknowledge(entry);
+            this.renderStatus();
+            continue;
+          }
           if(result?.locationSaved!==entry.body.saveLocation||
             !Array.isArray(result.recordedAlarmIds)||!Array.isArray(result.rejectedAlarmIds))
             throw Error("Unexpected GPS log response.");
@@ -140,9 +258,9 @@ class LiveRoutes{
         }catch(error){
           if(error.status===400){
             // A rejected request cannot be fixed by retrying; unblock later samples.
-            this.queue.shift();
+            this.acknowledge(entry);
             if(entry.body.saveLocation)this.missed++;
-            this.markLogs(entry,[],entry.body.alarmIds);
+            if(entry.body.alarmIds)this.markLogs(entry,[],entry.body.alarmIds);
             this.error="A GPS event was rejected: "+error.message;
             continue;
           }
@@ -150,7 +268,7 @@ class LiveRoutes{
           this.error="Databricks upload pending: "+error.message;
           break;
         }
-        this.queue.shift();
+        this.acknowledge(entry);
         if(this.session?.id===entry.body.tripId){
           if(result.locationSaved)this.session.savedLocations++;
           this.session.loggedAlarms+=result.recordedAlarmIds.length;
@@ -171,7 +289,45 @@ class LiveRoutes{
     }
     this.renderLogs();
   }
+  activeAlarmSession(){
+    return this.tracker&&this.session?.id===this.tracker.id&&
+      ["running","paused"].includes(this.tracker.phase)?this.session:null;
+  }
+  canManageAlarms(){
+    const active=this.activeAlarmSession();
+    return this.connected&&!this.busy&&!this.working&&!!this.config&&
+      (!this.tracker||!!active&&active.routeKey===this.config.routeKey);
+  }
+  async refreshActiveAlarms(manual=false){
+    const session=this.activeAlarmSession();
+    if(!session||!this.connected||this.busy||this.working||this.refreshingAlarms)return;
+    const revision=this.alarmRevision;
+    this.refreshingAlarms=true;
+    this.nextAlarmRefresh=this.now()+60000;
+    if(manual)this.configMessage="Refreshing route alarms…";
+    this.renderControls();
+    const valid=()=>this.connected&&this.activeAlarmSession()===session&&
+      !this.working&&this.alarmRevision===revision;
+    try{
+      const data=await this.request("live-route?route="+encodeURIComponent(session.route),"GET");
+      if(valid()){
+        const before=JSON.stringify(session.alarms);
+        this.applyConfig(data);
+        if(before!==JSON.stringify(session.alarms))this.renderDefinitions();
+        this.renderLogs();
+        this.configMessage="Alarms up to date.";
+      }
+    }catch(e){
+      if(valid())this.configMessage="Alarm refresh failed: "+e.message+" · using last loaded alarms.";
+    }finally{
+      this.refreshingAlarms=false;
+      this.nextAlarmRefresh=this.now()+60000;
+      this.renderControls();
+    }
+  }
+
   async loadRoute(){
+    if(this.activeAlarmSession()){await this.refreshActiveAlarms(true);return;}
     if(!this.connected||this.tracker||this.working)return;
     const typed=$("route-name-input").value.trim();if(!typed)return;
     this.working=true;this.config=null;this.configMessage="Loading route alarms from Databricks…";this.renderControls();
@@ -184,7 +340,12 @@ class LiveRoutes{
   applyConfig(data){
     if(!data||typeof data.routeName!=="string"||typeof data.routeKey!=="string"||
       !Array.isArray(data.alarms)||!Array.isArray(data.logs))throw Error("Unexpected route configuration.");
-    this.config=data;$("route-name-input").value=data.routeName;
+    const active=this.activeAlarmSession();
+    if(active&&data.routeKey!==active.routeKey)throw Error("The active route cannot be changed.");
+    this.config=data;
+    if(this.hasUI())$("route-name-input").value=data.routeName;
+    if(active)active.alarms=data.alarms.map(a=>({...a}));
+    // Never reset active.seen: already-triggered alarms stay deduplicated.
     this.configMessage="Route loaded: "+data.routeName+" · "+data.alarms.length+" enabled alarm(s).";
     for(const l of data.logs){
       const existing=this.logs.find(x=>x.tripId===l.tripId&&x.alarmId===l.alarmId);
@@ -194,13 +355,13 @@ class LiveRoutes{
     this.trimLogs();
   }
   async addAlarm(){
-    if(!this.connected||this.tracker||this.working||!this.config)return;
+    if(!this.canManageAlarms())return;
     const name=$("route-alarm-name").value.trim(),lat=$("route-alarm-lat").value.trim(),lon=$("route-alarm-lon").value.trim();
     const latitude=Number(lat),longitude=Number(lon),radiusKm=Number($("route-alarm-radius").value);
     if(!name||!lat||!lon||!Number.isFinite(latitude)||Math.abs(latitude)>90||!Number.isFinite(longitude)||Math.abs(longitude)>180){
       this.configMessage="Enter an alarm name and valid decimal latitude and longitude.";this.renderControls();return;
     }
-    this.working=true;this.configMessage="Saving alarm…";this.renderControls();
+    this.alarmRevision++;this.working=true;this.configMessage="Saving alarm…";this.renderControls();
     try{
       this.applyConfig(await this.request("route-alarms","POST",{route:this.config.routeName,name,latitude,longitude,radiusKm}));
       for(const id of ["route-alarm-name","route-alarm-lat","route-alarm-lon"])$(id).value="";
@@ -208,9 +369,9 @@ class LiveRoutes{
     finally{this.working=false;this.renderDefinitions();this.renderLogs();this.renderControls();}
   }
   async disableAlarm(id){
-    if(!this.connected||this.tracker||this.working||!this.config)return;
-    if(!root.confirm("Disable this alarm for future trips? Existing alarm logs will be kept."))return;
-    this.working=true;this.configMessage="Disabling alarm…";this.renderControls();
+    if(!this.canManageAlarms())return;
+    if(!root.confirm("Disable this alarm for the active and future trips? Existing saved alarm logs will be kept."))return;
+    this.alarmRevision++;this.working=true;this.configMessage="Disabling alarm…";this.renderControls();
     try{this.applyConfig(await this.request("route-alarms/disable","POST",{route:this.config.routeName,alarmId:id}));}
     catch(e){this.configMessage="Alarm could not be disabled: "+e.message;}
     finally{this.working=false;this.renderDefinitions();this.renderLogs();this.renderControls();}
@@ -249,10 +410,10 @@ class LiveRoutes{
   renderStatus(){
     if(!this.hasUI())return;
     const s=this.session;
-    const info=s?s.savedLocations+" GPS point(s) saved · "+s.loggedAlarms+" alarm(s) saved for this trip":"GPS points will be saved during an active trip.";
+    const info=s?s.capturedMinutes.size+" GPS point(s) captured · "+s.savedLocations+" saved · "+s.missedMinutes+" missed minute(s) · "+s.loggedAlarms+" alarm(s) saved":"GPS points will be saved during an active trip.";
     const pending=this.queue.length?" · "+this.queue.length+" upload(s) pending":"";
     const missed=this.missed?" · "+this.missed+" point(s) not saved":"";
-    text($("route-upload-status"),info+pending+missed+(this.error?" · "+this.error:""));
+    text($("route-upload-status"),info+pending+missed+(this.error?" · "+this.error:"")+(this.queueStorageWarning?" · "+this.queueStorageWarning:""));
   }
 }
 const api={create:options=>new LiveRoutes(options),LiveRoutes,kmBetween,samplePoint,alarmMatches};

@@ -71,7 +71,7 @@ function renderInsights(data){return data.length?data.map(x=>'<div class="insigh
 function table(data,actions=false){if(!data.length)return empty("No matching journeys. Add a trip to begin.");return '<div class="table-wrap"><table><thead><tr><th>Date / time</th><th>Route / vehicle</th><th>Road</th><th>Distance</th><th>Drive time</th><th>Reported cost</th>'+(actions?"<th>Actions</th>":"")+'</tr></thead><tbody>'+data.map(t=>'<tr><td>'+esc(t.date)+'<small>'+esc(t.time)+(t.sample?' <span class="sample-tag">· Sample</span>':'')+'</small></td><td><strong>'+esc(t.routeName||t.origin+" → "+t.destination)+'</strong>'+(t.routeName?'<small>'+esc(t.origin+" → "+t.destination)+'</small>':'')+'<small>'+esc(t.vehicle)+(t.startPincode?" · Start PIN "+esc(t.startPincode):"")+'</small></td><td>'+esc(t.roadType==="Unknown"?"Not recorded":t.roadType)+'</td><td>'+(t.distance===null?'—':fmt(t.distance,3)+' km')+'</td><td>'+hours(t.duration)+'</td><td>'+money(t.fuelCost===null&&t.otherCost===null?null:(t.fuelCost??0)+(t.otherCost??0))+'</td>'+(actions?'<td><div class="button-row"><button class="secondary" data-edit="'+esc(t.id)+'">Edit</button><button class="secondary" data-delete="'+esc(t.id)+'">Delete</button></div></td>':'')+'</tr>').join("")+'</tbody></table></div>';}
 function renderDashboard(){const data=A.filterPeriod(trips,$("period").value),m=A.summarize(data);$("metrics").innerHTML=metric("TOTAL DISTANCE",(m.count&&!m.distanceCount?"—":fmt(m.distance)+" km"),m.count+" trip(s)"+(m.count>m.distanceCount?" · "+(m.count-m.distanceCount)+" without distance":"")+(m.sampleCount?" · "+m.sampleCount+" sample":""))+metric("DRIVING TIME",hours(m.duration),hours(m.breakMinutes)+" recorded breaks")+metric("FUEL ECONOMY",m.fuelEfficiency===null?"—":fmt(m.fuelEfficiency)+" km/l",m.fuelCount+" trips with fuel data")+metric("REPORTED EXPENSES",m.costCount?money(m.cost):"—",m.costCount+" trips with expense data");
 const ds=A.daily(data),max=Math.max(1,...ds.map(d=>d.distance));$("chart-total").textContent=ds.length?"Latest "+ds.length+" active day(s)":"No data";$("distance-chart").innerHTML=ds.length?'<div class="bar-chart" aria-label="Kilometres by date">'+ds.map(d=>'<div class="bar-col" title="'+esc(d.name)+': '+fmt(d.distance)+' km"><span class="bar-value">'+(d.distanceCount?fmt(d.distance,0):"—")+'</span><div class="bar" style="height:'+(d.distanceCount?Math.max(2,d.distance/max*72):0)+'%"></div><div class="bar-label">'+esc(d.name.slice(5))+'</div></div>').join("")+'</div>':empty("Your daily distance chart will appear here.");
-$("road-chart").innerHTML=breakdown(A.group(data,t=>t.roadType),m.distance);const rs=A.routeGroups(data).slice(0,5);$("routes").innerHTML=rs.length?rs.map(r=>'<div class="route"><div><strong>'+esc(r.name)+'</strong><p>'+r.count+' trip(s)</p></div><span>'+(r.distanceCount?fmt(r.distance)+' km':'—')+'</span></div>').join(""):empty("Your frequent routes will appear here.");$("quick-insights").innerHTML=renderInsights(A.insights(data).slice(0,3));$("recent").innerHTML=table(sorted(data).slice(0,5));}
+$("road-chart").innerHTML=breakdown(A.group(data,t=>t.roadType),m.distance);$("recent").innerHTML=table(sorted(data).slice(0,5));}
 function renderTrips(){const q=$("search").value.toLowerCase().trim(),road=$("road-filter").value;const data=sorted(trips).filter(t=>(!road||road===t.roadType)&&(!q||[t.routeName,t.origin,t.destination,t.vehicle,t.notes,t.date,t.startPincode].some(x=>x.toLowerCase().includes(q))));$("trip-count").textContent=data.length+" of "+trips.length+" trip(s)";$("trip-list").innerHTML=table(data,true);}
 function renderAnalysis(){const m=A.summarize(trips);$("insight-metrics").innerHTML=metric("RECORDED TRIPS",fmt(m.count,0),m.sampleCount+" sample trip(s)")+metric("AVERAGE SPEED",m.averageSpeed===null?"—":fmt(m.averageSpeed)+" km/h","Distance ÷ driving time")+metric("AVERAGE TRIP",m.distanceCount?fmt(m.distance/m.distanceCount)+" km":"—","Distance per measured trip")+metric("BREAK TIME",hours(m.breakMinutes),"All reported breaks");$("full-insights").innerHTML=renderInsights(A.insights(trips));$("time-chart").innerHTML=breakdown(A.group(trips,A.timeOfDay).sort((a,b)=>b.count-a.count),trips.length,"count");const vs=A.group(trips,t=>t.vehicle);$("vehicles").innerHTML=vs.length?vs.map(v=>'<div class="route"><div><strong>'+esc(v.name)+'</strong><p>'+v.count+' trip(s) · '+hours(v.duration)+'</p></div><span>'+(v.distanceCount?fmt(v.distance)+' km':'—')+'</span></div>').join(""):empty("Vehicle analysis appears after adding trips.");}
 function renderAuth(){
@@ -191,21 +191,30 @@ function renderDashboardTripTiming(){
   const distance=d&&d.fixes>=2?d.distanceKm:null;
   textIfChanged("live-distance",distance===null?"—":distance.toFixed(2)+" km");
   textIfChanged("live-average",distance!==null&&stats.activeMs>0?(distance*3600000/stats.activeMs).toFixed(1)+" km/h":"—");
-  textIfChanged("dashboard-trip-gps",d?.message||"Start Trip requests device location permission. Operate only while safely parked.");
+  // Hide general help text. Show actionable GPS warnings or capture progress
+  // only when an actual trip exists.
+  let gpsMessage=d?.message||"";
+  if(phase==="finished"&&!d.endPoint)gpsMessage="Arrival GPS unavailable.";
+  if(gpsMessage.startsWith("GPS unavailable. Timing continues;"))gpsMessage="GPS unavailable. Trip timing continues.";
+  const gpsVisible=!!d&&/acquiring|waiting|resuming|capturing|looking up|not captured|unavailable|denied|low gps|incomplete|background|gap|failed|error|interrupted/i.test(gpsMessage);
+  $("dashboard-trip-gps").hidden=!gpsVisible;
+  textIfChanged("dashboard-trip-gps",gpsVisible?gpsMessage:"");
   const issues=[];
   if(d?.gaps)issues.push(d.gaps+" tracking gap(s) or rejected jumps");
   if(d?.startPin)issues.push("Start PIN "+d.startPin);
   if(d?.endPin)issues.push("Destination PIN "+d.endPin);
   if(phase==="running"&&d?.live&&now-d.live.t>30000)issues.push("Location is stale: check device GPS when parked.");
+  $("dashboard-trip-quality").hidden=!issues.length;
   textIfChanged("dashboard-trip-quality",issues.join(" · "));
   const live=d?.live,link=$("live-map-link");
+  $("live-location-detail").hidden=!live;
   if(live){
     const label=phase==="running"?"Latest GPS fix":phase==="paused"?"Last known position (paused)":phase==="finished"||phase==="stopping"?"Last recorded position":"Location";
     textIfChanged("live-location-detail",label+": "+live.lat.toFixed(6)+", "+live.lon.toFixed(6)+" · ±"+Math.round(live.accuracy)+" m · "+new Date(live.t).toLocaleTimeString());
     link.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(live.lat+","+live.lon);
     link.hidden=false;
   }else{
-    textIfChanged("live-location-detail","No GPS fix yet.");link.hidden=true;link.removeAttribute("href");
+    textIfChanged("live-location-detail","");link.hidden=true;link.removeAttribute("href");
   }
   Tracker.drawTrace($("live-route-canvas"),d);
   LiveRoutes.render(d,connected,busy);

@@ -11,9 +11,9 @@
 <script defer src="gps.js"></script>
 <script defer src="trip-tracker.js?v=recovery1"></script>
 <script defer src="alarm-sound.js?v=remember1"></script>
-<script defer src="live-routes.js?v=remember1"></script>
+<script defer src="live-routes.js?v=clean1"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="app.js?v=remember1"></script>
+<script defer src="app.js?v=clean1"></script>
 </head>
 <body>
 <div class="shell">
@@ -32,6 +32,7 @@
     <header class="top"><div><p class="eyebrow" id="page-kicker">YOUR DRIVING OVERVIEW</p><h1 id="page-title">Dashboard</h1></div><button class="primary" id="add-trip">+ New trip</button></header>
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <section id="dashboard" class="view">
+      <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
       <article class="panel" id="dashboard-trip-controls" style="margin-bottom:16px">
         <div class="panel-header">
           <div><h2>Current trip</h2><p id="dashboard-trip-status" role="status" aria-live="polite">Ready to start.</p></div>
@@ -63,11 +64,11 @@
             </div>
           </div>
           <p class="hint" id="route-config-status" role="status">Load a named route to enable its GPS alarms.</p>
-          <p class="hint" id="route-upload-status" role="status">GPS points will be saved during an active trip.</p>
-          <button id="route-retry" type="button" class="secondary" disabled style="margin-top:8px">Retry pending uploads</button>
-          <div style="margin-top:12px">
-            <p id="route-sound-status" class="hint" role="status">Alarm sound starts automatically with Start or Resume Trip.</p>
-            <p id="route-notification-status" class="hint" role="status">Allow notifications when asked to receive named GPS alarms.</p>
+          <p class="hint" id="route-upload-status" role="status" hidden></p>
+          <button id="route-retry" type="button" class="secondary" disabled hidden style="margin-top:8px">Retry pending uploads</button>
+          <div id="route-alert-messages" style="margin-top:12px" hidden>
+            <p id="route-sound-status" class="hint" role="status" hidden></p>
+            <p id="route-notification-status" class="hint" role="status" hidden></p>
             <p id="route-sound-event" class="info" role="status" hidden></p>
           </div>
           <div id="route-data" hidden>
@@ -92,7 +93,6 @@
               <div id="route-alarm-logs"><p class="hint">No alarm logs for this route yet.</p></div>
             </details>
           </div>
-          <p class="hint">GPS samples are requested every trip minute while tracking is active. Pending GPS uploads are kept temporarily on this device until Databricks confirms them. Missed minutes are reported when the app is able to run. Alarms use straight-line GPS distance, checked on each good fix. Alarm sound is required to start or resume a trip; audible playback depends on device audio and active GPS tracking. Named device notifications are shown when permitted while the app is tracking. Background GPS and push delivery are not supported yet. Discarding a trip does not delete its already-saved GPS or alarm logs.</p>
         </section>
         <div class="metrics" style="margin:12px 0">
           <div class="metric"><div class="label">ACTIVE DRIVING TIME</div><div class="value" id="live-active-time">00:00:00</div><div class="detail">Excludes breaks</div></div>
@@ -108,27 +108,21 @@
           <button type="button" class="primary" style="background:#a83e38;border-color:#a83e38" id="end-trip-time" disabled>Stop Trip</button>
           <button type="button" class="secondary" id="discard-trip-time" hidden>Discard trip</button>
         </div>
-        <p class="hint" id="dashboard-trip-gps" role="status">Start Trip requests device location permission. Operate only while safely parked.</p>
-        <p class="hint" id="dashboard-trip-quality"></p>
+        <p class="hint" id="dashboard-trip-gps" role="status" hidden></p>
+        <p class="hint" id="dashboard-trip-quality" hidden></p>
         <div style="margin-top:18px">
           <h2>Live location</h2>
-          <p class="hint" id="live-location-detail">No GPS fix yet.</p>
+          <p class="hint" id="live-location-detail" hidden></p>
           <canvas id="live-route-canvas" width="720" height="270" style="width:100%;height:auto;border:1px solid #d9e4e6;border-radius:12px;margin:8px 0" aria-label="Estimated live GPS route trace">Live route trace requires a canvas-capable browser.</canvas>
           <p class="hint">Green line: recorded GPS trace · Blue dot: latest position. Not a street map.</p>
           <a id="live-map-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>Open position in Google Maps</a>
         </div>
-        <p class="hint" style="margin-top:12px">Keep the app open and screen active for continuous GPS. Checkpoints permit trip recovery after reopening; missing fixes are not bridged. GPS samples are saved during the trip. Completed trip details are saved after Stop Trip and Save Trip.</p>
       </article>
-      <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
       <div class="section-header"><h2>Trip summary</h2><label class="inline">Period <select id="period"><option value="all">All time</option><option value="30">Last 30 days</option><option value="7">Last 7 days</option><option value="month">This month</option></select></label></div>
       <div class="metrics" id="metrics"></div>
       <div class="dashboard-grid">
         <article class="panel"><div class="panel-header"><div><h2>Distance over time</h2><p>Daily recorded kilometres</p></div><span class="chip" id="chart-total"></span></div><div id="distance-chart"></div></article>
         <article class="panel"><div class="panel-header"><div><h2>Road type</h2><p>Share of recorded distance</p></div></div><div id="road-chart"></div></article>
-      </div>
-      <div class="dashboard-grid lower">
-        <article class="panel"><div class="panel-header"><h2>Most travelled routes</h2></div><div id="routes"></div></article>
-        <article class="panel"><div class="panel-header"><h2>Driving observations</h2><button class="text-btn" data-goto="insights">View analysis →</button></div><div id="quick-insights"></div></article>
       </div>
       <article class="panel"><div class="panel-header"><h2>Recent trips</h2><button class="text-btn" data-goto="trips">All trips →</button></div><div id="recent"></div></article>
     </section>

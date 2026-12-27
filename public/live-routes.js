@@ -97,6 +97,7 @@ class LiveRoutes{
       $(id).disabled=!canManage;
     for(const b of $("route-alarms-list").querySelectorAll("button"))b.disabled=!canManage;
     this.renderSound();
+    $("route-retry").hidden=!this.queue.length;
     $("route-retry").disabled=!this.connected||!this.queue.length||this.sending;
     text($("route-config-status"),locked&&this.session?
       "Active route: "+this.session.routeName+" · "+this.session.alarms.length+" alarm(s) · "+this.configMessage:this.configMessage);
@@ -407,12 +408,22 @@ class LiveRoutes{
   }
   renderSound(){
     if(!this.hasUI())return;
+    // Routine sound/notification guidance is not shown. Preserve actual
+    // audio or permission problems during tracking, and every named alarm.
+    const active=["running","paused","stopping"].includes(this.tracker?.phase);
     const interrupted=this.tracker?.phase==="running"&&!this.sound?.ready&&!this.sound?.unlocking;
-    text($("route-sound-status"),interrupted?"Alarm audio interrupted. GPS continues; check device audio when safely parked.":(this.sound?.message||"Alarm audio unavailable on this device."));
-    text($("route-notification-status"),this.sound?.notificationStatus?.()||"Device notifications unavailable. Named alerts appear here.");
+    const audioMessage=interrupted?"Alarm audio interrupted. GPS continues; check device audio when safely parked.":(this.sound?.message||"Alarm audio unavailable on this device.");
+    const audioWarning=active&&(interrupted||/unavailable|could not|interrupted/i.test(audioMessage));
+    const notificationMessage=this.sound?.notificationStatus?.()||"Device notifications unavailable. Named alerts appear here.";
+    const notificationWarning=active&&/unavailable|blocked|could not be displayed/i.test(notificationMessage);
+    $("route-sound-status").hidden=!audioWarning;
+    text($("route-sound-status"),audioWarning?audioMessage:"");
+    $("route-notification-status").hidden=!notificationWarning;
+    text($("route-notification-status"),notificationWarning?notificationMessage:"");
     const alert=this.lastAlert;
     const visible=!!alert&&this.tracker?.id===alert.tripId;
     $("route-sound-event").hidden=!visible;
+    $("route-alert-messages").hidden=!(audioWarning||notificationWarning||visible);
     if(visible){
       const names=alert.hits.map(h=>h.alarm.name+" ("+h.alarm.radiusKm+" km · "+h.distanceKm.toFixed(2)+" km away)");
       text($("route-sound-event"),"GPS alert: "+names.join(" · "));
@@ -499,11 +510,15 @@ class LiveRoutes{
   }
   renderStatus(){
     if(!this.hasUI())return;
-    const s=this.session;
-    const info=s?s.capturedMinutes.size+" GPS point(s) captured · "+s.savedLocations+" saved · "+s.missedMinutes+" missed minute(s) · "+s.loggedAlarms+" alarm(s) saved":"GPS points will be saved during an active trip.";
-    const pending=this.queue.length?" · "+this.queue.length+" upload(s) pending":"";
-    const missed=this.missed?" · "+this.missed+" point(s) not saved":"";
-    text($("route-upload-status"),info+pending+missed+(this.error?" · "+this.error:"")+(this.queueStorageWarning?" · "+this.queueStorageWarning:""));
+    const s=this.tracker&&this.session?.id===this.tracker.id?this.session:null;
+    const parts=[];
+    if(s)parts.push(s.capturedMinutes.size+" GPS point(s) captured · "+s.savedLocations+" saved · "+s.missedMinutes+" missed minute(s) · "+s.loggedAlarms+" alarm(s) saved");
+    if(this.queue.length)parts.push(this.queue.length+" upload(s) pending");
+    if(this.missed)parts.push(this.missed+" point(s) not saved");
+    if(this.error)parts.push(this.error);
+    if(this.queueStorageWarning)parts.push(this.queueStorageWarning);
+    $("route-upload-status").hidden=!parts.length;
+    text($("route-upload-status"),parts.join(" · "));
   }
 }
 const api={create:options=>new LiveRoutes(options),LiveRoutes,kmBetween,samplePoint,alarmMatches,alarmRows};

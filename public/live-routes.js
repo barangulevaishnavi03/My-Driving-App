@@ -4,6 +4,7 @@
 "use strict";
 const MAX_QUEUE=2000, MAX_MINUTE=14*24*60, RETRY_MS=15000;
 const meters=km=>Math.round(km*1000).toLocaleString("en-IN")+" m";
+const radiusLabel=km=>km>=1?km.toLocaleString("en-IN")+" km":meters(km);
 const GPS_QUEUE_PREFIX="myDriving.pendingGps.v1.";
 const $=id=>root.document.getElementById(id);
 const rad=n=>n*Math.PI/180;
@@ -33,7 +34,7 @@ function alarmRows(rows){
   for(const row of rows){
     const name=typeof row.name==="string"?row.name.trim():"";
     if(!name||name.length>200||!Number.isFinite(row.latitude)||Math.abs(row.latitude)>90||
-       !Number.isFinite(row.longitude)||Math.abs(row.longitude)>180||!["200","500","both"].includes(row.radius))
+       !Number.isFinite(row.longitude)||Math.abs(row.longitude)>180||!["100","200","500","1000","both"].includes(row.radius))
       throw Error("Select a valid location and trigger radius.");
     const radii=row.radius==="both"?[0.5,0.2]:[Number(row.radius)/1000];
     for(const radiusKm of radii){
@@ -443,7 +444,7 @@ class LiveRoutes{
     $("route-sound-event").hidden=!visible;
     $("route-alert-messages").hidden=!(audioWarning||notificationWarning||visible);
     if(visible){
-      const names=alert.hits.map(h=>h.alarm.name+" ("+meters(h.alarm.radiusKm)+" · "+meters(h.distanceKm)+" away)");
+      const names=alert.hits.map(h=>h.alarm.name+" ("+radiusLabel(h.alarm.radiusKm)+" · "+meters(h.distanceKm)+" away)");
       text($("route-sound-event"),"GPS alert: "+names.join(" · "));
     }
   }
@@ -642,8 +643,8 @@ class LiveRoutes{
       map.target="_blank";map.rel="noopener noreferrer";
       const location=node("p");location.append(map);
       const distance=node("p","","hint");
-      const legacy=a.radiusKm>=1?" (existing alarm)":"";
-      description.append(node("strong",a.name+" · "+meters(a.radiusKm)+legacy),distance,location);
+      const legacy=a.radiusKm>1?" (existing alarm)":"";
+      description.append(node("strong",a.name+" · "+radiusLabel(a.radiusKm)+legacy),distance,location);
       this.definitionDistances.set(a.id,{alarm:a,label:distance});
       const button=node("button","Disable","secondary");button.type="button";
       button.addEventListener("click",()=>void this.disableAlarm(a.id));
@@ -659,7 +660,7 @@ class LiveRoutes{
     if(!logs.length){list.append(node("p","No alarm logs for this route yet.","hint"));text($("route-alarm-notice"),"");$("route-alarm-notice").hidden=true;return;}
     for(const l of logs){
       const row=node("div",undefined,"route"),description=node("div");
-      description.append(node("strong",l.name+" · "+meters(l.radiusKm)+" alarm"),
+      description.append(node("strong",l.name+" · "+radiusLabel(l.radiusKm)+" alarm"),
         node("p",meters(l.distanceKm)+" away · "+new Date(l.capturedAtMs).toLocaleString()));
       row.append(description,node("span",l.state==="saved"?"Saved":l.state==="pending"?"Pending":"Not saved"));
       list.append(row);

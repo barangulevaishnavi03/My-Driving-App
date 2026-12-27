@@ -83,9 +83,9 @@ def alarm_definition(key, label, item):
     name = name.strip()
     lat = number(item.get("latitude"), -90, 90, "alarm latitude")
     lon = number(item.get("longitude"), -180, 180, "alarm longitude")
-    radius = number(item.get("radiusKm"), 0.2, 5, "alarm radius")
-    if radius not in (0.2, 0.5, 1, 5):
-        raise RouteError("Alarm radius must be 200 or 500 metres (legacy app: 1000 or 5000 metres).")
+    radius = number(item.get("radiusKm"), 0.1, 5, "alarm radius")
+    if radius not in (0.1, 0.2, 0.5, 1, 5):
+        raise RouteError("Alarm radius must be 100, 200, 500 or 1000 metres (legacy app: 5000 metres).")
     # Preserve the original deterministic ID, so legacy alarms and retries deduplicate.
     alarm_id = sha256(json.dumps([key,name,lat,lon,radius], separators=(",",":")).encode()).hexdigest()
     return (alarm_id,key,label,name,lat,lon,radius)

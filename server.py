@@ -543,6 +543,14 @@ class Handler(SimpleHTTPRequestHandler):
             elif route=="/api/places/search" and method=="POST":
                 data=self.read_body()
                 self.json_response(200,search_places(data.get("query"),data.get("location"),data.get("mode","search")))
+            elif route=="/api/registration":
+                import user_registration
+                from live_routes import RouteError
+                try:
+                    result=user_registration.handle(method,self.path,self.read_body,connect_databricks,journal_table())
+                except RouteError as exc:
+                    raise Invalid(str(exc)) from None
+                self.json_response(200,result)
             elif route=="/api/active-trip":
                 import active_trips
                 from live_routes import RouteError

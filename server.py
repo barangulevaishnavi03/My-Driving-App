@@ -551,11 +551,11 @@ class Handler(SimpleHTTPRequestHandler):
                 except RouteError as exc:
                     raise Invalid(str(exc)) from None
                 self.json_response(200,result)
-            elif route in ("/api/trip-graph","/api/trip-graph/events"):
+            elif route in ("/api/trip-graph","/api/trip-graph/events","/api/trip-graph/breaker-location"):
                 import trip_graph
                 from live_routes import RouteError
                 try:
-                    result=trip_graph.handle(method,self.path,self.read_body,connect_databricks,journal_table())
+                    result=trip_graph.handle(method,self.path,self.read_body,connect_databricks,journal_table(),lookup=lookup_pincode)
                 except RouteError as exc:
                     raise Invalid(str(exc)) from None
                 self.json_response(200,result)

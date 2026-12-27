@@ -86,7 +86,7 @@ def write_events(cur, table, rows):
 
 COLS = """event_id,event_type,unix_millis(started_at),unix_millis(event_at),
     unix_millis(segment_started_at),breaker_level,speed_kmh,latitude,longitude,
-    accuracy_m,unix_millis(fix_at)"""
+    accuracy_m,unix_millis(fix_at),location_name"""
 
 def event_dict(row, cadence):
     return {"id":row[0],"type":row[1],"startedAtMs":int(row[2]),"atMs":int(row[3]),
@@ -97,7 +97,7 @@ def event_dict(row, cadence):
             "longitude":float(row[8]) if row[8] is not None else None,
             "accuracyM":float(row[9]) if row[9] is not None else None,
             "fixAtMs":int(row[10]) if row[10] is not None else None,
-            "cadenceMs":cadence}
+            "cadenceMs":cadence,"locationName":row[11]}
 
 def read_graph(cur, table, minute_table, trip):
     cur.execute(f"SELECT COUNT(*), MIN(unix_millis(started_at)), MAX(unix_millis(event_at)) FROM {table} WHERE trip_id=? AND event_type='speed'", (trip,))
@@ -131,13 +131,42 @@ def read_graph(cur, table, minute_table, trip):
     return {"tripId":trip,"events":speed+breakers[:5000],"cadenceMs":cadence,
             "breakerLimitReached":len(breakers)>5000}
 
-def handle(method,path,body_reader,connect,journal):
+def resolve_breaker_name(connect,table,body,lookup):
+    """Enrich the already saved mark, using only its original coordinates."""
+    trip=identifier(body.get("tripId"),"trip ID")
+    eid=identifier(body.get("eventId"),"event ID")
+    condition="trip_id=? AND event_id=? AND event_type='breaker'"
+    params=(trip,eid)
+    def result(name,status):
+        return {"tripId":trip,"eventId":eid,"locationName":name,"status":status}
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT latitude,longitude,location_name FROM {table} WHERE {condition}",params)
+        row=cur.fetchone()
+    if row is None:raise RouteError("Save the breaker mark before resolving its location.")
+    lat,lon,name=row
+    if name:return result(name,"resolved")
+    if lat is None or lon is None:return result(None,"no_gps")
+    if lookup is None:raise RouteError("Location lookup is not configured.")
+    # No database cursor or write lock is held during the provider request.
+    place=lookup(float(lat),float(lon)).get("place")
+    name=" ".join(place.split())[:200] if isinstance(place,str) else ""
+    if not name:return result(None,"not_found")
+    with WRITE_LOCK, connect() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE {table} SET location_name=? WHERE {condition} AND location_name IS NULL",(name,*params))
+        cur.execute(f"SELECT location_name FROM {table} WHERE {condition}",params)
+        saved=cur.fetchone()
+    if not saved or not saved[0]:raise RouteError("Location name save confirmation incomplete. Retry.")
+    return result(saved[0],"resolved")
+
+def handle(method,path,body_reader,connect,journal,lookup=None):
     table=graph_table(journal)
     u=urlsplit(path)
     if method=="POST" and u.path=="/api/trip-graph/events":
         rows=parse_batch(body_reader())
         with WRITE_LOCK, connect() as conn, conn.cursor() as cur:
             return write_events(cur,table,rows)
+    if method=="POST" and u.path=="/api/trip-graph/breaker-location":
+        return resolve_breaker_name(connect,table,body_reader(),lookup)
     if method=="GET" and u.path=="/api/trip-graph":
         trip=identifier(parse_qs(u.query).get("tripId",[""])[0],"trip ID")
         with connect() as conn, conn.cursor() as cur:

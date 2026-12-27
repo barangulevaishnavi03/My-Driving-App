@@ -96,13 +96,14 @@ function render(){
   renderDashboard();renderTrips();renderAnalysis();renderDashboardTripTiming();
   if(!connected)document.querySelectorAll("button[data-edit],button[data-delete]").forEach(b=>b.disabled=true);
 }
-const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURNEYS","Trip history"],insights:["YOUR DRIVING PATTERNS","Pattern analysis"],settings:["YOUR DATA","Settings & backup"]};
-function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
+const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],graphs:["TRIP SPEED & BREAKERS","Graphical Analysis"],trips:["YOUR JOURNEYS","Trip history"],insights:["YOUR DRIVING PATTERNS","Pattern analysis"],settings:["YOUR DATA","Settings & backup"]};
+function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;TripGraph.setVisible(v==="graphs");}
 const form=$("trip-form"),dialog=$("trip-dialog");
 // Dashboard GPS tracker with device checkpoint and Databricks recovery.
 let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null,formGeneration=0,endpointLookupVersion=0,endpointLookupPending=false;
 const Tracker=window.DriveTripTracker;
 const LiveRoutes=window.DriveLiveRoutes.create({request:(...args)=>request(...args)});
+const TripGraph=new window.DriveTripGraph.TripGraph({request:(...args)=>request(...args)});
 const Recovery=new window.DriveTripRecovery.Recovery({request:(...args)=>request(...args),connected:()=>connected});
 function renderRecovery(){
   const pending=Recovery.pending;
@@ -220,6 +221,7 @@ function renderDashboardTripTiming(){
   }
   Tracker.drawTrace($("live-route-canvas"),d);
   LiveRoutes.render(d,connected,busy);
+  TripGraph.update(d,LiveRoutes.session?.route,connected,busy,trips,view==="graphs");
   if(d)Recovery.capture(d,LiveRoutes.session?.route);
   renderRecovery();
 }

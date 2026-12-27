@@ -13,7 +13,8 @@
 <script defer src="alarm-sound.js?v=metre2"></script>
 <script defer src="live-routes.js?v=metre2"></script>
 <script defer src="trip-recovery.js?v=1"></script>
-<script defer src="app.js?v=metre2"></script>
+<script defer src="trip-graph.js?v=1"></script>
+<script defer src="app.js?v=breakergraph1"></script>
 </head>
 <body>
 <div class="shell">
@@ -22,6 +23,7 @@
       <div><strong>My Driving</strong><span>Personal trip journal</span></div></div>
     <nav aria-label="Main navigation">
       <button class="nav active" data-view="dashboard"><span>▦</span>Dashboard</button>
+      <button class="nav" data-view="graphs"><span>∿</span>Graphical Analysis</button>
       <button class="nav" data-view="trips"><span>↔</span>Trip history</button>
       <button class="nav" data-view="insights"><span>◈</span>Pattern analysis</button>
       <button class="nav" data-view="settings"><span>⚙</span>Settings & backup</button>
@@ -111,8 +113,19 @@
           <button type="button" class="secondary" id="pause-trip-time" disabled>Pause Trip</button>
           <button type="button" class="secondary" id="resume-trip-time" disabled>Resume Trip</button>
           <button type="button" class="primary" style="background:#a83e38;border-color:#a83e38" id="end-trip-time" disabled>Stop Trip</button>
+          <button type="button" class="secondary" id="breaker-here" aria-expanded="false" aria-controls="breaker-options" disabled>Breaker Here</button>
           <button type="button" class="secondary" id="discard-trip-time" hidden>Discard trip</button>
         </div>
+        <div id="breaker-options" hidden style="margin-top:12px">
+          <div class="button-row">
+            <button type="button" class="secondary" id="breaker-level-1">Level 1 · ●</button>
+            <button type="button" class="secondary" id="breaker-level-2">Level 2 · ●●</button>
+            <button type="button" class="secondary" id="breaker-level-3">Level 3 · ●●●</button>
+          </div>
+          <p class="hint">Passenger or safely parked use only.</p>
+        </div>
+        <p id="breaker-status" class="hint" role="status" hidden></p>
+        <button type="button" id="graph-upload-retry" class="secondary" hidden>Retry graph uploads</button>
         <p class="hint" id="dashboard-trip-gps" role="status" hidden></p>
         <p class="hint" id="dashboard-trip-quality" hidden></p>
         <div style="margin-top:18px">
@@ -130,6 +143,29 @@
         <article class="panel"><div class="panel-header"><div><h2>Road type</h2><p>Share of recorded distance</p></div></div><div id="road-chart"></div></article>
       </div>
       <article class="panel"><div class="panel-header"><h2>Recent trips</h2><button class="text-btn" data-goto="trips">All trips →</button></div><div id="recent"></div></article>
+    </section>
+    <section id="graphs" class="view" hidden>
+      <article class="panel">
+        <div class="panel-header"><h2>Speed over time</h2></div>
+        <div class="form-grid" style="margin-top:12px">
+          <label class="full">Trip<select id="graph-trip-select"><option value="">No recorded trips</option></select></label>
+          <div class="button-row full"><button type="button" class="secondary" id="graph-refresh">Refresh graph</button></div>
+        </div>
+        <p class="hint" id="graph-summary" role="status">Start a trip or select a saved trip.</p>
+        <p class="hint" id="graph-status" role="status" hidden></p>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;margin:16px 0;color:#324c57;font-size:13px">
+          <span style="color:#0b8580">━ Speed</span>
+          <span style="color:#a26c09">● Level 1</span>
+          <span style="color:#bb5913">●● Level 2</span>
+          <span style="color:#a83e38">●●● Level 3</span>
+        </div>
+        <canvas id="graph-canvas" width="720" height="340" style="display:block;width:100%;height:340px;border:1px solid #d9e4e6;border-radius:10px" aria-label="Trip speed line graph with breaker marks on the elapsed time axis">Graph requires a canvas-capable browser.</canvas>
+        <p class="hint">Gaps indicate unavailable GPS readings or paused tracking.</p>
+      </article>
+      <article class="panel" style="margin-top:16px">
+        <h2>Breaker marks</h2>
+        <div id="graph-breaker-list"><p class="hint">No breaker marks for this trip.</p></div>
+      </article>
     </section>
     <section id="trips" class="view" hidden>
       <article class="panel"><div class="panel-header"><div><h2>Journey log</h2><p id="trip-count"></p></div><button class="secondary" id="export-csv">Export CSV</button></div>

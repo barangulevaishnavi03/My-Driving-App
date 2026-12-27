@@ -267,6 +267,20 @@ class TripTracker{
       }
     }
   }
+  restore(cp){
+    if(this.phase!=="ready"||cp.tripId!==this.id)throw Error("Invalid trip recovery.");
+    this.start=new Date(cp.startedAt);this.end=cp.endedAt?new Date(cp.endedAt):null;
+    this.pauseAt=cp.pauseAt?Date.parse(cp.pauseAt):null;
+    this.breaks=cp.breaks.map(b=>({from:Date.parse(b.from),to:Date.parse(b.to)}));
+    this.distanceKm=cp.distanceKm;this.fixes=cp.fixes;this.gaps=cp.gaps+(cp.phase==="running"?1:0);
+    this.startPoint=cp.startPoint;this.endPoint=cp.endPoint;
+    this.startPin=cp.startPin;this.endPin=cp.endPin;
+    this.phase=cp.phase;this.phaseStarted=this.now();this.startDeadline=+this.start+START_WINDOW;
+    // Do not bridge the gap between the last stored fix and the next new fix.
+    this.live=cp.phase==="running"?null:cp.lastPoint;this.newSegment();
+    this.message=cp.phase==="finished"?"Recovered stopped trip. Complete its details.":
+      cp.phase==="paused"?"Recovered paused trip. Resume when ready.":"Recovered trip. GPS distance excludes the time the app was closed.";
+  }
   metadata(){
     if(!this.start||!this.end)return null;
     return {startedAt:this.start.toISOString(),endedAt:this.end.toISOString(),

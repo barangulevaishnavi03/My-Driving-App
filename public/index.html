@@ -9,9 +9,10 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="analytics.js?v=livegps1"></script>
 <script defer src="gps.js"></script>
-<script defer src="trip-tracker.js?v=livegps1"></script>
-<script defer src="live-routes.js?v=gps-alarm-live2"></script>
-<script defer src="app.js?v=route1"></script>
+<script defer src="trip-tracker.js?v=recovery1"></script>
+<script defer src="live-routes.js?v=recovery1"></script>
+<script defer src="trip-recovery.js?v=1"></script>
+<script defer src="app.js?v=recovery1"></script>
 </head>
 <body>
 <div class="shell">
@@ -34,7 +35,20 @@
         <div class="panel-header">
           <div><h2>Current trip</h2><p id="dashboard-trip-status" role="status" aria-live="polite">Ready to start.</p></div>
         </div>
-                <section id="route-logging-panel" style="border-top:1px solid #d9e4e6;padding-top:12px;margin:12px 0">
+                <div style="margin-top:12px">
+          <p id="trip-recovery-message" class="hint" role="status">Connect to check for unfinished trips.</p>
+          <button type="button" class="secondary" id="retry-trip-recovery" hidden>Retry trip recovery</button>
+          <div id="trip-recovery-actions" hidden style="padding:12px;border:1px solid #d9e4e6;border-radius:10px">
+            <strong>Unfinished trip found</strong>
+            <p id="trip-recovery-summary" class="hint"></p>
+            <p class="hint">Restore your recorded time and distance. GPS points cannot be recovered for periods when tracking was unavailable.</p>
+            <div class="button-row">
+              <button type="button" class="primary" id="restore-active-trip">Resume active trip</button>
+              <button type="button" class="secondary" id="end-recovered-trip">End recovered trip</button>
+            </div>
+          </div>
+        </div>
+        <section id="route-logging-panel" style="border-top:1px solid #d9e4e6;padding-top:12px;margin:12px 0">
           <div class="form-grid">
             <label class="full">Route name *
               <input id="route-name-input" type="text" maxlength="120" placeholder="Dharmabad to Hyderabad or Hyd to Dab" list="route-name-options">
@@ -94,7 +108,7 @@
           <p class="hint">Green line: recorded GPS trace · Blue dot: latest position. Not a street map.</p>
           <a id="live-map-link" class="secondary" target="_blank" rel="noopener noreferrer" hidden>Open position in Google Maps</a>
         </div>
-        <p class="hint" style="margin-top:12px">Keep the app open and the screen active. GPS distance is an estimate; missing fixes are not bridged. GPS samples are saved during the trip. Completed trip details are saved after Stop Trip and Save Trip.</p>
+        <p class="hint" style="margin-top:12px">Keep the app open and screen active for continuous GPS. Checkpoints permit trip recovery after reopening; missing fixes are not bridged. GPS samples are saved during the trip. Completed trip details are saved after Stop Trip and Save Trip.</p>
       </article>
       <div class="hero"><div><h2>Every kilometre tells a story.</h2><p>Track your journeys, understand your habits and review your driving costs.</p></div><div class="hero-road" aria-hidden="true"><i></i><i></i><i></i></div></div>
       <div class="section-header"><h2>Trip summary</h2><label class="inline">Period <select id="period"><option value="all">All time</option><option value="30">Last 30 days</option><option value="7">Last 7 days</option><option value="month">This month</option></select></label></div>

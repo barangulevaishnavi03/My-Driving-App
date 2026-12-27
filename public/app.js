@@ -60,20 +60,86 @@ function render(){
 const TITLES={dashboard:["YOUR DRIVING OVERVIEW","Dashboard"],trips:["YOUR JOURNEYS","Trip history"],insights:["YOUR DRIVING PATTERNS","Pattern analysis"],settings:["YOUR DATA","Settings & backup"]};
 function navigate(v){if(!TITLES[v])return;view=v;document.querySelectorAll(".view").forEach(x=>x.hidden=x.id!==v);document.querySelectorAll(".nav").forEach(x=>{x.classList.toggle("active",x.dataset.view===v);if(x.dataset.view===v)x.setAttribute("aria-current","page");else x.removeAttribute("aria-current")});$("page-kicker").textContent=TITLES[v][0];$("page-title").textContent=TITLES[v][1];$("notice").hidden=true;}
 const form=$("trip-form"),dialog=$("trip-dialog");
-// Dashboard GPS tracker. Route geometry stays in memory; only a completed trip is saved.
+// Dashboard GPS tracker with device checkpoint and Databricks recovery.
 let dashboardTrip=null,finishingDashboardTrip=false,legacyTripTiming=false,formTracking=null;
 const Tracker=window.DriveTripTracker;
 const LiveRoutes=window.DriveLiveRoutes.create({request:(...args)=>request(...args)});
+const Recovery=new window.DriveTripRecovery.Recovery({request:(...args)=>request(...args),connected:()=>connected});
+function renderRecovery(){
+  const pending=Recovery.pending;
+  const box=$("trip-recovery-actions");
+  box.hidden=!pending;
+  textIfChanged("trip-recovery-message",Recovery.message+(Recovery.dirty?" · Latest checkpoint pending confirmation.":"")+(Recovery.warning?" · "+Recovery.warning:""));
+  textIfChanged("trip-recovery-summary",pending?pending.route+" · Started "+tripClockLabel(new Date(pending.startedAt))+" · "+pending.phase:"");
+  $("restore-active-trip").disabled=!connected||busy||!Recovery.ready||!pending;
+  $("end-recovered-trip").disabled=!connected||busy||!Recovery.ready||!pending;
+  $("end-recovered-trip").hidden=pending?.phase==="finished";
+  textIfChanged("restore-active-trip",pending?.phase==="finished"?"Complete trip details":"Resume active trip");
+  $("retry-trip-recovery").hidden=Recovery.ready||!connected||!!dashboardTrip;
+  $("retry-trip-recovery").disabled=busy||Recovery.checking;
+}
+function trackerFor(tripId){
+  return new Tracker.TripTracker({id:tripId,geo:window.isSecureContext?navigator.geolocation:null,
+    lookupPin:async(lat,lon)=>(await window.DriveAPI.lookupPincode(lat,lon))?.pincode,
+    onChange:()=>renderDashboardTripTiming()});
+}
+function checkpointQueueStats(){
+  const cp=Recovery.pending;if(!cp)return;
+  const data=Recovery.stats;
+  data.pendingGps=[];data.pendingAlarms=[];data.pendingDiagnostics=[];
+  for(const q of LiveRoutes.queue){
+    if(q.body.tripId!==cp.tripId)continue;
+    if(q.body.saveLocation&&Number.isInteger(q.minute))data.pendingGps.push(q.minute);
+    data.pendingAlarms.push(...(q.body.alarmIds||[]));
+    data.pendingDiagnostics.push(...(q.body.minutes||[]));
+  }
+}
+async function recoverTrip(endNow){
+  const cp=Recovery.pending;
+  if(!cp||!connected||busy||!Recovery.ready||!Recovery.locked)return;
+  busy=true;render();
+  try{
+    const config=await request("live-route?route="+encodeURIComponent(cp.route),"GET");
+    const latest=await request("active-trip?deviceId="+encodeURIComponent(Recovery.device),"GET");
+    if(latest?.checkpoint?.tripId===cp.tripId&&latest.checkpoint.phase!=="retired"){
+      const prior=Recovery.stats;
+      Recovery.stats={...latest,pendingGps:prior.pendingGps||[],pendingAlarms:prior.pendingAlarms||[],pendingDiagnostics:prior.pendingDiagnostics||[]};
+    }else if(latest?.checkpoint?.phase==="retired"&&latest.checkpoint.tripId===cp.tripId){
+      throw Error("This trip was already closed. Reconnect before continuing.");
+    }
+    if(Recovery.pending?.tripId!==cp.tripId||!Recovery.locked)throw Error("Trip checkpoint changed. Reconnect first.");
+    const d=trackerFor(cp.tripId);d.restore(cp);
+    LiveRoutes.applyConfig(config);LiveRoutes.renderDefinitions();
+    Recovery.attach();dashboardTrip=d;
+    LiveRoutes.restoreSession(d,Recovery.stats);
+    if(endNow&&d.phase!=="finished")await d.stop();
+    else if(d.phase==="paused")d.resume();
+    else if(d.phase==="running"){renderDashboardTripTiming();d.watch();}
+    renderDashboardTripTiming();
+  }catch(e){notice("Could not restore trip: "+e.message,true);}
+  finally{busy=false;render();}
+  if(dashboardTrip?.phase==="finished"&&connected)openTrip(null,true);
+}
+$("restore-active-trip").onclick=()=>void recoverTrip(false);
+$("end-recovered-trip").onclick=()=>void recoverTrip(true);
+$("retry-trip-recovery").onclick=async()=>{
+  if(busy)return;await Recovery.check(trips.map(t=>t.id));checkpointQueueStats();render();
+};
+
 const tripClockTime=d=>String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
 const tripClockLabel=d=>A.localDate(d)+" "+tripClockTime(d);
 function textIfChanged(id,value){const n=$(id);if(n.textContent!==value)n.textContent=value;}
 function renderDashboardTripTiming(){
+  Recovery.tick();
+  if(dashboardTrip&&!Recovery.locked){
+    dashboardTrip.discard();dashboardTrip=null;Recovery.attached=false;
+  }
   const d=dashboardTrip,phase=d?.phase,stats=d?.snapshot(),now=Date.now();
-  $("start-trip-time").disabled=!connected||busy||!!d;
+  $("start-trip-time").disabled=!connected||busy||!!d||!Recovery.canStart();
   $("pause-trip-time").disabled=busy||phase!=="running"||d?.breaks.length>=1000;
   $("resume-trip-time").disabled=busy||phase!=="paused";
   $("end-trip-time").disabled=busy||!d||phase==="stopping"||(phase==="finished"&&!connected);
-  $("add-trip").disabled=!connected||busy||!!d;
+  $("add-trip").disabled=!connected||busy||!!d||!!Recovery.pending;
   textIfChanged("end-trip-time",phase==="finished"?"Complete trip details":phase==="stopping"?"Capturing arrival…":"Stop Trip");
   $("discard-trip-time").hidden=!d;$("discard-trip-time").disabled=busy;
   const status=!d?"Ready to start.":phase==="paused"?"Paused · break in progress":phase==="stopping"?"Stopped · capturing arrival":phase==="finished"?"Trip ended · awaiting trip details":"Driving · started "+tripClockLabel(d.start);
@@ -103,14 +169,15 @@ function renderDashboardTripTiming(){
   }
   Tracker.drawTrace($("live-route-canvas"),d);
   LiveRoutes.render(d,connected,busy);
+  if(d)Recovery.capture(d,LiveRoutes.session?.route);
+  renderRecovery();
 }
 $("start-trip-time").addEventListener("click",()=>{
-  if(!connected||busy||dashboardTrip)return;
+  if(!connected||busy||dashboardTrip||!Recovery.canStart())return;
   if(!LiveRoutes.prepareStart())return;
   window.DriveGPS.clearDraft();
-  dashboardTrip=new Tracker.TripTracker({id:id(),geo:window.isSecureContext?navigator.geolocation:null,
-    lookupPin:async(lat,lon)=>(await window.DriveAPI.lookupPincode(lat,lon))?.pincode,
-    onChange:()=>renderDashboardTripTiming()});
+  dashboardTrip=trackerFor(id());
+  Recovery.attach();
   LiveRoutes.start(dashboardTrip);
   dashboardTrip.begin();
 });
@@ -130,6 +197,7 @@ $("end-trip-time").addEventListener("click",async()=>{
 });
 $("discard-trip-time").addEventListener("click",()=>{
   if(busy||!dashboardTrip||!confirm("Discard the unsaved trip, GPS estimate and recorded times?"))return;
+  Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();
   dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;
   window.DriveGPS.clearDraft();renderDashboardTripTiming();
 });
@@ -138,9 +206,15 @@ document.addEventListener("visibilitychange",()=>{
     dashboardTrip.markGap();
     dashboardTrip.message="App went into the background. GPS recording may be incomplete.";
     renderDashboardTripTiming();
+    Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);
   }
 });
-setInterval(()=>{if(dashboardTrip)renderDashboardTripTiming();},1000);
+window.addEventListener("pagehide",()=>{
+  if(dashboardTrip)Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);
+  Recovery.release();
+});
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
+setInterval(()=>{if(dashboardTrip)renderDashboardTripTiming();else{Recovery.tick();renderRecovery();if(connected)$("start-trip-time").disabled=busy||!Recovery.canStart();}},1000);
 function usesTrackedTime(){return !!formTracking&&$("use-tracked-time").checked;}
 function syncRecordedTime(reset=false){
   const on=usesTrackedTime(),f=form.elements;
@@ -224,7 +298,7 @@ function unsavedStartedTrip() {
   return dialog.open && !editing && Boolean(form.elements.date.value && form.elements.time.value);
 }
 window.addEventListener("beforeunload",e=>{
-  if(dashboardTrip||unsavedStartedTrip()) { e.preventDefault(); e.returnValue=""; }
+  if(unsavedStartedTrip()||(dashboardTrip&&Recovery.warning.startsWith("Device checkpoint storage failed"))) { e.preventDefault(); e.returnValue=""; }
 });
 
 function openTrip(trip, fromDashboard=false){if(!connected){navigate("settings");notice("Connect to Databricks before recording trips.",true);return;}editing=trip||null;form.reset();$("form-title").textContent=trip?"Edit trip":"Record a trip";$("form-error").hidden=true;const now=new Date();form.elements.date.value=A.localDate(now);form.elements.time.value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");form.elements.vehicle.value=trips.length?sorted(trips)[0].vehicle:"";if(trip)for(const [k,v] of Object.entries(trip)){if(form.elements.namedItem(k))form.elements.namedItem(k).value=v??"";}syncOriginChoice();
@@ -240,7 +314,7 @@ function canCloseTrip(){
 function closeTrip(){if(canCloseTrip())dialog.close();}
 function calcDistance(){const a=form.elements.odometerStart.value,b=form.elements.odometerEnd.value;if(a!==""&&b!==""&&Number(b)>Number(a)){form.elements.distance.value=(Number(b)-Number(a)).toFixed(1);}}
 form.elements.odometerStart.addEventListener("input",calcDistance);form.elements.odometerEnd.addEventListener("input",calcDistance);
-form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{refreshTripTiming(true);const record=A.normalize({...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
+form.addEventListener("submit",async e=>{e.preventDefault();$("form-error").hidden=true;const btn=$("save-trip");btn.disabled=true;try{refreshTripTiming(true);const record=A.normalize({...Object.fromEntries(new FormData(form)),tracking:formTracking,useTrackedTime:usesTrackedTime(),id:editing?.id??(finishingDashboardTrip?dashboardTrip.id:id()),sample:editing?.sample??false});const updated=trips.filter(t=>t.id!==record.id).concat(record);await persist(updated);window.DriveGPS.afterSave();if(finishingDashboardTrip){Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);Recovery.retire();dashboardTrip.discard();dashboardTrip=null;finishingDashboardTrip=false;renderDashboardTripTiming();}dialog.close();notice(editing?"Trip updated in Databricks.":"Trip saved to Databricks.");}catch(error){$("form-error").textContent=error.message;$("form-error").hidden=false;}finally{btn.disabled=false;}});
 $("add-trip").onclick=()=>openTrip();$("close-dialog").onclick=closeTrip;$("cancel-trip").onclick=closeTrip;dialog.addEventListener("cancel",e=>{if(!canCloseTrip())e.preventDefault()});$("period").onchange=renderDashboard;$("search").oninput=renderTrips;$("road-filter").onchange=renderTrips;
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.view)navigate(b.dataset.view);if(b.dataset.goto)navigate(b.dataset.goto);if(b.dataset.edit){const t=trips.find(x=>x.id===b.dataset.edit);if(t)openTrip(t);}if(b.dataset.delete){const t=trips.find(x=>x.id===b.dataset.delete);if(t&&confirm("Delete this trip?")){try{await persist(trips.filter(x=>x.id!==t.id));notice("Trip deleted from Databricks.");}catch(error){notice(error.message,true);}}}});
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -260,12 +334,14 @@ $("connect-server").onclick=async()=>{
     if(!Number.isSafeInteger(data.revision)||data.revision<0)throw Error("Invalid journal revision.");
     const list=parseRecords(data.trips);
     token=access;revision=data.revision;trips=list;connected=true;$("server-token").value="";
+    await Recovery.check(list.map(t=>t.id));checkpointQueueStats();
     navigate("dashboard");notice("Connected. Loaded "+trips.length+" trip(s) from Databricks.");
   }catch(error){trips=[];notice(error.message,true);}
   finally{busy=false;btn.disabled=false;render();}
 };
 $("disconnect-server").onclick=()=>{
   if(busy)return;
+  if(dashboardTrip)Recovery.capture(dashboardTrip,LiveRoutes.session?.route,true);else Recovery.release();
   connected=false;token="";revision=0;trips=[];$("server-token").value="";
   window.DriveGPS.clearDraft();render();notice("Disconnected from Databricks.");
 };

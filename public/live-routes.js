@@ -98,6 +98,27 @@ class LiveRoutes{
     if(!this.queue.length){this.error="";this.missed=0;}
     this.renderStatus();
   }
+  restoreSession(tracker,data){
+    this.start(tracker);
+    const s=this.session;
+    const gps=new Set(data.gpsMinutes||[]),alarms=new Set(data.alarmIds||[]);
+    const diagnosed=new Map((data.diagnostics||[]).map(d=>[d.minuteIndex,d.status]));
+    s.savedLocations=gps.size;s.loggedAlarms=alarms.size;
+    for(const m of data.pendingGps||[])gps.add(m);
+    for(const aid of data.pendingAlarms||[])alarms.add(aid);
+    for(const d of data.pendingDiagnostics||[])diagnosed.set(d.minuteIndex,d.status);
+    for(const q of this.queue){
+      if(q.body.tripId!==tracker.id)continue;
+      if(q.body.saveLocation&&Number.isInteger(q.minute))gps.add(q.minute);
+      for(const aid of q.body.alarmIds||[])alarms.add(aid);
+      for(const d of q.body.minutes||[])diagnosed.set(d.minuteIndex,d.status);
+    }
+    s.capturedMinutes=gps;s.seen=alarms;
+    s.lastMinute=gps.size?Math.max(...gps):-1;
+    s.diagnosedMinutes=new Set(diagnosed.keys());
+    s.missedMinutes=[...diagnosed].filter(([m,status])=>status==="missed"&&!gps.has(m)).length;
+    this.nextAlarmRefresh=0;
+  }
   observe(tracker){
     const s=this.session,p=samplePoint(tracker,this.now());
     if(!s||!p||p.t<=s.lastFix)return;
@@ -174,7 +195,7 @@ class LiveRoutes{
     const records=[];
     while(s.nextDiagnostic<=lastCompleted&&records.length<100){
       const minute=s.nextDiagnostic++;
-      if(s.capturedMinutes.has(minute))continue;
+      if(s.capturedMinutes.has(minute)||s.diagnosedMinutes?.has(minute))continue;
       const a=start+minute*60000,b=a+60000;
       const breaks=tracker.breaks||[];
       const intervals=tracker.pauseAt!==null&&tracker.pauseAt!==undefined?

@@ -551,6 +551,14 @@ class Handler(SimpleHTTPRequestHandler):
                 except RouteError as exc:
                     raise Invalid(str(exc)) from None
                 self.json_response(200,result)
+            elif route in ("/api/trip-graph","/api/trip-graph/events"):
+                import trip_graph
+                from live_routes import RouteError
+                try:
+                    result=trip_graph.handle(method,self.path,self.read_body,connect_databricks,journal_table())
+                except RouteError as exc:
+                    raise Invalid(str(exc)) from None
+                self.json_response(200,result)
             elif route in ("/api/live-route","/api/route-alarms","/api/route-alarms/disable","/api/live-route/events","/api/live-route/capture-status"):
                 import live_routes
                 try:
